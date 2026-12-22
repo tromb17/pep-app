@@ -2386,9 +2386,8 @@ function render(){
   const sub=document.getElementById('subnav');
   const rail=document.getElementById('rail');
   if(isAurora()){
-    const links=SECTIONS.filter(s=>s.nav||secOn(s.id));
-    rail.innerHTML='<div class="rail-brand"><img src="icons/icon.svg" alt="">Мой план</div>'+
-      links.map(s=>`<button data-act="section" data-id="${s.id}" ${s.id===sec.id?'aria-current="page"':''}>${icon(s.id)}${s.title}</button>`).join('');
+    const links=SECTIONS.filter(s=>s.id!=='more'&&(s.nav||secOn(s.id)));
+    rail.innerHTML=links.map(s=>`<button data-act="section" data-id="${s.id}" aria-label="${esc(s.title)}" ${s.id===sec.id?'aria-current="page"':''}>${icon(s.id)}<span>${esc(s.title)}</span></button>`).join('');
   }else rail.replaceChildren();
   $view.classList.toggle('overview',isAurora()&&sec.id==='home');
   const isFin=sec.id==='fin'||sec.id==='pay', tabs=isFin?FIN_TABS.filter(([id])=>id!=='pay'||secOn('pay')):sec.tabs;
@@ -2398,6 +2397,7 @@ function render(){
   else sub.hidden=true;
   const gt=grpTabs(); sub.classList.toggle('two',!!gt&&!sub.hidden); if(gt&&!sub.hidden) sub.innerHTML=gt+`<div class="tabrow">${sub.innerHTML}</div>`;
   $view.classList.toggle('wide',UI.section==='tasks');
+  sub.classList.toggle('task-tabs',UI.section==='tasks'&&!UI.page);
   const keep={}; for(const id of KEEP_IN){ const e=document.getElementById(id); if(e&&e.value) keep[id]=e.value; }
   $view.innerHTML=viewHtml();
   cashReadout();
@@ -2440,6 +2440,34 @@ function softRender(){
   afterRender();
 }
 function afterRender(){
+  const jump=$view.querySelector('#budget-month');
+  if(jump)jump.onchange=()=>{UI.month=UI.payM=+jump.value;UI.payDay=null;render();};
+  const tools=$view.querySelector('.ledger-tools');
+  if(tools){
+    const input=tools.querySelector('input'), select=tools.querySelector('select');
+    if(UI.ledger?.tab===UI.tab){
+      input.value=UI.ledger.q;select.value=UI.ledger.mode;
+    }
+    const filter=()=>{
+      UI.ledger={tab:UI.tab,q:input.value,mode:select.value};
+      const q=input.value.toLowerCase().trim(), mode=select.value;
+      let total=0;
+      for(const group of $view.querySelectorAll('.ledger-group')){
+        let count=0;
+        for(const row of group.querySelectorAll('.frow,.drow')){
+          row.hidden=!row.textContent.toLowerCase().includes(q)||!(mode==='all'||mode===group.dataset.cat||row.dataset.state===mode);
+          if(!row.hidden)count++;
+        }
+        group.hidden=!count&&(!!q||mode!=='all');
+        const sum=group.querySelector('.ghead .sum');
+        if(sum)sum.hidden=!!q||['over','missing','once','regular'].includes(mode);
+        total+=count;
+      }
+      tools.querySelector('output').textContent=total?'Найдено статей · '+total:'Нет подходящих статей';
+    };
+    input.oninput=select.onchange=filter;
+    filter();
+  }
   if(S.trainActive&&!WL) keepAwake(true);
   document.querySelectorAll('[data-chart]').forEach(drawChart);
   drawTimer();
@@ -2458,10 +2486,25 @@ const factCount=j=>C.rows.filter(r=>r.fact[j]!=null).length;
 function monthBar(m){
   const first=C.months[0], last=C.months[C.months.length-1], n=factCount(C.months.indexOf(m));
   return `<div class="monthbar"><button class="nav-btn" data-act="mprev" ${m<=first?'disabled':''} aria-label="Предыдущий месяц">‹</button>
-    <div class="t"><b>${monthTitle(m)}</b><span data-live="mbar">${n?'факт введён по '+n+' стат.':'факта пока нет — показан план'}</span></div>
+    <div class="t"><label class="month-jump">${monthTitle(m)} ▾<select aria-label="Выбрать месяц" id="budget-month">${C.months.map(x=>`<option value="${x}" ${x===m?'selected':''}>${monthTitle(x)}</option>`).join('')}</select></label><span data-live="mbar">${n?'факт введён по '+n+' стат.':'факта пока нет — показан план'}</span></div>
     <button class="nav-btn" data-act="mnext" ${m>=last?'disabled':''} aria-label="Следующий месяц">›</button></div>`;
 }
 
+function ledgerTools(items){
+  return `<div class="ledger-tools"><input type="search" placeholder="Найти статью" aria-label="Поиск по статьям">
+    <select aria-label="Фильтр статей"><option value="all">Все статьи</option><option value="inc">Доходы</option><option value="exp">Расходы</option><option value="sav">Накопления</option>
+    ${items?'<option value="regular">Регулярные</option><option value="once">Разовые</option>':'<option value="missing">Без факта</option><option value="over">Перерасход</option>'}</select>
+    <output></output>${items?'<button class="btn primary small" data-act="add" data-kind="item">+ Статья</button>':'<button class="more" data-act="tab" data-id="items">Все статьи ›</button>'}</div>`;
+}
+function budgetOverview(j){
+  return `<section class="card ledger-summary"><div class="row-between"><h3>План и факт по статьям</h3><button class="more" data-act="tab" data-id="month">Месяц ›</button></div>
+  ${[['inc','Доходы'],['exp','Расходы'],['sav','Накопления']].map(([cat,title])=>{
+    const rows=C.rows.filter(r=>TYPE_CAT[r.it.type]===cat),plan=rows.reduce((n,r)=>n+r.plan[j],0),fact=rows.reduce((n,r)=>n+(r.fact[j]||0),0);
+    const over=cat==='exp'&&fact>plan;
+    return `<div class="ledger-line ${over?'neg':''}"><div><span>${title}</span><span class="num"><b>${rub(fact)}</b> из ${rub(plan)}</span></div><div class="ledger-track"><i style="width:${plan>0?Math.min(100,Math.max(0,100*fact/plan)):fact>0?100:0}%"></i></div></div>`;
+  }).join('')}
+  <div class="fsub">Только введённые суммы и план статей. Свободный остаток выше учитывает также фонды и инвестиции.</div></section>`;
+}
 /* ---- Сводка ---- */
 function viewSummary(){
   const B=C.B,T=C.T,ms=C.months;
@@ -2469,9 +2512,11 @@ function viewSummary(){
   CH.free={vals:B.free,tips:ms.map(monthTitle),axis:ms.map(axisMonth),kind:'bar',signed:true};
   CH.cum={vals:B.cum,vals2:B.savings,name1:'свободные',name2:'накопления',tips:ms.map(monthTitle),axis:ms.map(axisMonth),kind:'line'};
   const g=C.goal, cj=Math.max(0,ms.indexOf(C.curM));
-  const jj=ms.indexOf(C.curM);
+  const jj=ms.indexOf(selMonth());
   return `${S.items.length?'':firstStep('fin','Начните с плана','Добавьте в «Статьи» доходы и обычные расходы — приложение посчитает, сколько остаётся каждый месяц.',`<button class="btn small" data-act="tab" data-id="items">Открыть «Статьи»</button>`)}
-  <section class="card">${jj>=0?moneyHero(jj):''}${capAt()}</section>
+  ${monthBar(selMonth())}${financeActions()}
+  <section class="card">${moneyHero(jj,null,true)}</section>
+  ${budgetOverview(jj)}<section class="card">${capAt()}</section>
   ${financeShortcuts()}
   ${fold('now',nowNextCard())}
   ${fold('inc',incYear())}
@@ -2547,18 +2592,19 @@ function avgCard(){
 function avgOver(arr){ const tr=C.avg.tracked; return tr.length?tr.reduce((s,j)=>s+numOr(arr[j],0),0)/tr.length:null; }
 function viewMonth(){
   const m=selMonth(), j=C.months.indexOf(m), B=C.B, aE=avgOver(B.exp);
-  let html=monthBar(m)+
+  let html=monthBar(m)+financeActions()+
   `<section class="card" data-live="mkpi">${moneyHero(j,aE,true)}</section>
   ${C.al&&m>=C.al.start?`<section class="card"><div class="row-between"><h3>Распределение дохода</h3><button class="more" style="padding:0" data-act="tab" data-id="funds">Фонды ›</button></div>
     <div data-live="mfunds">${C.funds.map(x=>`<div class="ro"><span>${esc(x.f.name)} · ${String(x.f.pct).replace('.',',')}%</span><b class="num">${rub(x.amt[j])}</b></div>`).join('')}</div></section>`:''}
 `;
+  html+=ledgerTools(false);
   const hidden=[];
   for(const t of TYPES){
     const rs=C.rows.filter(r=>r.it.type===t);
     const vis=rs.filter(r=>r.plan[j]!==0||r.fact[j]!=null||UI.showAll);
     rs.forEach(r=>{ if(!vis.includes(r)) hidden.push(r); });
     if(!vis.length) continue;
-    html+=`<section class="card"><div class="ghead"><span class="dot" style="--c:var(${TYPE_COLOR[t]})"></span>${TYPE_PLURAL[t]}<span class="sum num"><span data-live="gs-${t}">${rub(B[t][j])}</span>${TYPE_CAT[t]==='exp'&&avgOver(B[t])!=null?`<small class="avgs">в среднем ${rub(avgOver(B[t]))}</small>`:''}</span></div>
+    html+=`<section class="card ledger-group" data-cat="${TYPE_CAT[t]}"><div class="ghead"><span class="dot" style="--c:var(${TYPE_COLOR[t]})"></span>${TYPE_PLURAL[t]}<span class="sum num"><span data-live="gs-${t}">${rub(B[t][j])}</span>${TYPE_CAT[t]==='exp'&&avgOver(B[t])!=null?`<small class="avgs">в среднем ${rub(avgOver(B[t]))}</small>`:''}</span></div>
       ${vis.map(r=>factRow(r,j)).join('')}</section>`;
   }
   if(hidden.length) html+=`<button class="more" data-act="showAll">Ещё ${hidden.length} стат. без плана в этом месяце — показать</button>`;
@@ -2597,7 +2643,7 @@ function factRow(r,j){
   const key=r.it.id+'|'+C.keys[j], f=S.facts.find(x=>x.item===r.it.id&&x.month===C.keys[j]), raw=f?f.value:'', v=evalExpr(raw), terms=factTerms(raw);
   const n=terms?terms.length:1;
   const L=limitOf(r.it,C.keys[j]);
-  return `<div class="frow"><div class="fmain"><div class="fname">${esc(r.it.name)}${r.it.fund?' <span class="tag">из фонда</span>':''}</div>${L?`<div class="fsub num" data-live="lim-${key}">лимит ${fmt(L.lim)} · ${L.left>=0?'осталось '+fmt(L.left):'<span class="neg">превышен на '+fmt(-L.left)+'</span>'}${limitBar(L)}</div>`:''}<div class="fsub num" data-live="fs-${key}">${factSub(raw,r.plan[j],TYPE_CAT[r.it.type]==='inc',TYPE_CAT[r.it.type]==='exp'?((C.avg.rows.find(a=>a.it===r.it)||{}).fact??null):null)}</div>${(()=>{ const st=subTotals(f); return st.some(x=>x.name)?`<div class="fsub num">${st.sort((a,b)=>b.sum-a.sum).map(x=>esc(x.name||'прочее')+' '+fmt(x.sum)).join(' · ')}</div>`:''; })()}</div>
+  return `<div class="frow" data-state="${r.fact[j]==null?'missing':TYPE_CAT[r.it.type]==='exp'&&r.fact[j]>r.plan[j]?'over':''}"><div class="fmain"><div class="fname">${esc(r.it.name)}${r.it.fund?' <span class="tag">из фонда</span>':''}</div>${L?`<div class="fsub num" data-live="lim-${key}">лимит ${fmt(L.lim)} · ${L.left>=0?'осталось '+fmt(L.left):'<span class="neg">превышен на '+fmt(-L.left)+'</span>'}${limitBar(L)}</div>`:''}<div class="fsub num" data-live="fs-${key}">${factSub(raw,r.plan[j],TYPE_CAT[r.it.type]==='inc',TYPE_CAT[r.it.type]==='exp'?((C.avg.rows.find(a=>a.it===r.it)||{}).fact??null):null)}</div>${(()=>{ const st=subTotals(f); return st.some(x=>x.name)?`<div class="fsub num">${st.sort((a,b)=>b.sum-a.sum).map(x=>esc(x.name||'прочее')+' '+fmt(x.sum)).join(' · ')}</div>`:''; })()}</div>
     <button class="factbtn ${raw?'has':''}" data-act="factOpen" data-key="${esc(key)}" aria-label="Факт: ${esc(r.it.name)}"><b class="num">${raw?(isNaN(v)?'ошибка':fmt(v)):'—'}</b><small>${raw?n+' '+plural(n,'запись','записи','записей'):'внести'}</small></button></div>`;
 }
 // подкатегории факта: у статьи — список названий, у записи факта — метки по порядку сумм («Еда|Лекарства|Еда»)
@@ -2677,11 +2723,11 @@ function qxSave(){ const q=UI.qx, inp=document.getElementById('qxAmt'), txt=(inp
 
 /* ---- Статьи (с перетаскиванием между группами) ---- */
 function viewItems(){
-  let html=`<div class="row-between" style="margin-bottom:12px"><span class="hint" style="margin:0">Нажмите на статью, чтобы изменить. Тяните за ⋮⋮, чтобы перенести в другую группу.</span><button class="btn primary small" data-act="add" data-kind="item" style="flex:none">+ Статья</button></div>`;
+  let html=ledgerTools(true)+'<p class="hint">Нажмите на статью для редактирования. Перетащите за ⋮⋮, чтобы сменить группу.</p>';
   for(const t of TYPES){
     const list=S.items.map((it,i)=>[it,i]).filter(([it])=>it.type===t);
-    html+=`<section class="card" data-group="${t}"><div class="ghead"><span class="dot" style="--c:var(${TYPE_COLOR[t]})"></span>${TYPE_PLURAL[t]}<span class="sum fsub">${list.length||''}</span></div><div class="drows">${list.map(([it,i])=>
-      `<div class="drow" data-id="${it.id}"><span class="drag" data-drag="${it.id}" aria-label="Перетащить" role="button">⋮⋮</span><button class="list-row" data-act="edit" data-kind="item" data-i="${i}"><div class="m"><div class="fname">${esc(it.name||'Без названия')}</div>
+    html+=`<section class="card ledger-group" data-cat="${TYPE_CAT[t]}" data-group="${t}"><div class="ghead"><span class="dot" style="--c:var(${TYPE_COLOR[t]})"></span>${TYPE_PLURAL[t]}<span class="sum fsub">${list.length||''}</span></div><div class="drows">${list.map(([it,i])=>
+      `<div class="drow" data-state="${+it.period>0?'regular':'once'}" data-id="${it.id}"><span class="drag" data-drag="${it.id}" aria-label="Перетащить" role="button">⋮⋮</span><button class="list-row" data-act="edit" data-kind="item" data-i="${i}"><div class="m"><div class="fname">${esc(it.name||'Без названия')}</div>
         <div class="fsub">${periodLabel(it.period)}${it.start?' · с '+mRu(it.start.slice(0,7)):' · <span class="neg">нет даты старта</span>'}${it.end&&numOr(it.period,0)>0?' по '+mRu(it.end.slice(0,7)):''}${it.comment?' · '+esc(it.comment):''}</div></div>
         <div class="a num">${it.amount==null||it.amount===''?'<span class="fsub">—</span>':rub(it.amount)}</div></button></div>`).join('')}</div></section>`;
   }
@@ -3704,7 +3750,7 @@ const dayLeft=tk=>S.tasks.filter(t=>!pausedTask(t)&&!t.done&&t.due&&t.due<=tk&&!
 function dayData(){
   const T=TODAY(), tk=todayK(), done=S.tasks.filter(t=>t.done&&t.doneAt===tk);
   const hd=S.habits.filter(h=>HS[h.id]&&HS[h.id].sched(T)), hOk=hd.filter(h=>HL[h.id].has(tk)).length;
-  const spent=secOn('fin')?S.expLog.filter(x=>x.day===tk&&(()=>{ const it=S.items.find(i=>i.id===x.item); return !it||!/Доход/.test(it.type); })()).reduce((a,x)=>a+numOr(x.amount,0),0):0;
+  const spent=secOn('fin')?S.expLog.filter(x=>x.day===tk&&(()=>{ const it=S.items.find(i=>i.id===x.item); return it&&TYPE_CAT[it.type]==='exp'; })()).reduce((a,x)=>a+numOr(x.amount,0),0):0;
   return {tk,done,hd:hd.length,hOk,spent,left:dayLeft(tk).sort(sortT)};
 }
 function dayHomeCard(){
@@ -3784,7 +3830,7 @@ const projColor=id=>{ const p=projById(id); if(p&&/^[1-7]$/.test(p.color||'')) r
   if(r&&/^[1-7]$/.test(r.color||'')) return '--t'+r.color; const i=projTree().findIndex(x=>x.p.id===root); return '--t'+((i<0?0:i)%7+1); };
 // проекты кнопками при создании задачи: важные первыми и подсвечены цветом; проектов немного — все, иначе важные и верхнего уровня
 function projChips(cur,act){
-  const all=projTree().flatMap(({p,kids})=>[p,...kids]), few=all.length<=10;
+  const all=projTree().flatMap(({p,kids})=>[p,...kids]), few=act==='qaProj'||all.length<=10;
   let list=all.filter(p=>p.pin).concat(all.filter(p=>!p.pin&&(few||!p.parent||!projById(p.parent))));
   if(cur&&projById(cur)&&!list.includes(projById(cur))) list.push(projById(cur));
   return `<button class="chip pchip ${cur&&projById(cur)?'':'on'}" data-act="${act}" data-v="">Без проекта</button>`+list.map(p=>`<button class="chip pchip ${p.pin?'imp':''} ${p.id===cur?'on':''}" style="--pc:var(${projColor(p.id)})" data-act="${act}" data-v="${p.id}" aria-pressed="${p.id===cur}"><span class="dot"></span>${p.pin?'★ ':''}${esc(p.parent&&projById(p.parent)?projName(p.id):p.name)}</button>`).join('');
@@ -3805,6 +3851,7 @@ function taskRow(t,hideProj){
   const tk=todayK(), over=tOver(t,tk), g=t.goal&&S.goals.find(x=>x.id===t.goal), pr=+t.priority||0, cl=t.checklist||[];
   const parts=[];
   if(t.deadline){ parts.push(`<span class="${over?'neg':''}">${over?'просрочено · ':''}${deadlineTxt(t,tk)}</span>`); if(t.due&&t.due>tk) parts.push('начать '+dayLabel(t.due).toLowerCase()); }
+  else if(t.due===tk&&UI.section==='tasks'&&UI.sub.tasks==='today'&&!UI.page){if(t.time)parts.push(esc(t.time));}
   else if(t.due) parts.push(`<span class="${over?'neg':''}">${over?'просрочено · ':''}${dayLabel(t.due)}${t.time?' '+esc(t.time):''}</span>`);
   if(t.repeat&&t.repeat!=='none') parts.push('↻ '+repeatText(t));
   if(!hideProj&&t.project&&projById(t.project)) parts.push(`<span class="ptag"><span class="dot" style="--c:var(${projColor(t.project)});display:inline-block;width:7px;height:7px"></span> ${esc(projName(t.project))}</span>`);
@@ -3830,7 +3877,9 @@ function taskRow(t,hideProj){
 const fIc=()=>'<span class="fic">'+icon('focus')+'</span>';
 const isFocus=t=>!!(t&&t.focus&&!t.done);
 const FOCUS_DIM='moyplan.focusdim.v1';
-const focusDim=()=>{ try{ return localStorage.getItem(FOCUS_DIM)!=='0'; }catch(e){ return true; } };
+const focusDim=()=>{ try{ return localStorage.getItem(FOCUS_DIM)==='1'; }catch(e){ return false; } };
+const GROUP_DAY='moyplan.groupDay';
+const groupDay=()=>{try{return localStorage.getItem(GROUP_DAY)==='1';}catch(e){return false;}};
 function setFocus(t,on){ if(!t||t.done) return; t.focus=!!on; persist('tasks'); render(); buzz(false); toast(on?'В фокусе: '+(t.name||'задача'):'Убрано из фокуса'); }
 // цвет проекта числом (#rrggbb) — для виджета
 const projHex=id=>{ try{ const v=getComputedStyle(document.documentElement).getPropertyValue(projColor(id)).trim(); return /^#[0-9a-f]{6}$/i.test(v)?v:''; }catch(e){ return ''; } };
@@ -3845,6 +3894,35 @@ function projSide(v){
     ${projTree().map(({p,kids})=>item('p:'+p.id,p.name,cnt(t=>t.project===p.id||kids.some(k=>k.id===t.project)),'',projColor(p.id))+kids.map(k=>item('p:'+k.id,k.name,cnt(t=>t.project===k.id),'sub')).join('')).join('')}
     ${S.projects.length?'':'<p class="hint" style="margin:6px 8px">Создайте проект, например «Дом», «Работа», «Ремонт», а внутри — подпроекты.</p>'}`;
 }
+function quickProjects(target){
+  return `<details class="quick-projects"><summary aria-label="Выбрать проект: ${esc(target)}">${icon('folder')}<span>${esc(target)}</span><i></i></summary>
+    <div class="project-menu"><input type="search" aria-label="Поиск проекта" placeholder="Найти проект или подпроект" autocomplete="off">
+    <div class="project-options">${projChips(UI.qaProj||'','qaProj')}</div>
+    <p class="hint" hidden>Нет подходящих проектов</p></div></details>`;
+}
+document.addEventListener('toggle',e=>{
+  if(e.target.matches?.('.quick-projects[open]')&&matchMedia('(pointer:fine)').matches)e.target.querySelector('input').focus({preventScroll:true});
+},true);
+document.addEventListener('click',e=>{
+  const menu=document.querySelector('.quick-projects[open]');
+  if(menu&&!menu.contains(e.target))menu.open=false;
+});
+document.addEventListener('input',e=>{
+  if(!e.target.matches('.project-menu input'))return;
+  const menu=e.target.closest('.project-menu'), q=e.target.value.trim().toLowerCase();
+  for(const b of menu.querySelectorAll('button'))b.hidden=!b.textContent.toLowerCase().includes(q);
+  menu.querySelector('p').hidden=!!menu.querySelector('button:not([hidden])');
+});
+document.addEventListener('keydown',e=>{
+  const menu=e.target.closest('.quick-projects[open]');
+  if(!menu||e.isComposing)return;
+  const items=[...menu.querySelectorAll('input,button:not([hidden])')],i=items.indexOf(e.target);
+  if(e.key==='Escape'){menu.open=false;menu.querySelector('summary').focus();}
+  else if(e.key==='Enter'&&i===0)items[1]?.click();
+  else if(e.key==='ArrowDown'||e.key==='ArrowUp')items[Math.min(items.length-1,Math.max(0,i+(e.key==='ArrowDown'?1:-1)))].focus();
+  else return;
+  e.preventDefault();
+});
 function viewTasks(){
   if(UI.page&&UI.page.kind==='task'){ const t=curTask(); if(t) return viewTaskPage(t); UI.page=null; }
   if(UI.sub.tasks==='upcoming') UI.sub.tasks='cal'; // вкладку «Предстоящие» убрали — её место занял календарь
@@ -3852,12 +3930,13 @@ function viewTasks(){
   if(v.startsWith('p:')&&!projById(v.slice(2))) UI.sub.tasks='inbox';
   if(UI.qaProj&&!projById(UI.qaProj)) UI.qaProj='';
   const inProj=v.startsWith('p:'), target=inProj?projName(v.slice(2)):UI.qaProj?projName(UI.qaProj):'Без проекта';
-  const qa=`<section class="card"><div class="qa-row"><input class="inline-in" id="qaTitle" placeholder="Новая задача…" enterkeyhint="done" autocomplete="off" aria-label="Новая задача"><button class="btn primary" data-act="taskQuick">Добавить</button></div>
-    <div class="qa-chips qa-line">${[['today','Сегодня'],['tomorrow','Завтра'],['none','Без срока']].map(([x,l])=>`<button class="chip ${UI.qaDue===x?'on':''}" data-act="qaDue" data-v="${x}">${l}</button>`).join('')}<button class="chip" data-act="taskNew">Подробнее…</button></div>
-    ${!inProj&&S.projects.length?`<div class="qa-chips qa-line"><span class="qa-l">Проект</span>${projChips(UI.qaProj||'','qaProj')}</div>`:''}
-    <p class="hint" style="margin:8px 0 0">Попадёт в «${esc(target)}»${inProj||S.projects.length?'':' — проекты можно завести в «☰ Проекты»'}.</p></section>`;
+  const qa=`<section class="card quick-task"><div class="qa-row"><input class="inline-in" id="qaTitle" placeholder="Что нужно сделать?" enterkeyhint="done" autocomplete="off" aria-label="Новая задача"><button class="btn primary" data-act="taskQuick" aria-label="Добавить задачу"><span aria-hidden="true">＋</span><span>Добавить</span></button></div>
+    <div class="quick-tools"><div class="quick-dates" role="group" aria-label="Срок задачи">${[['today','Сегодня'],['tomorrow','Завтра'],['none','Без срока']].map(([x,l])=>`<button aria-pressed="${UI.qaDue===x}" class="${UI.qaDue===x?'on':''}" data-act="qaDue" data-v="${x}">${l}</button>`).join('')}</div>
+    ${!inProj&&S.projects.length?quickProjects(target):''}
+    <button class="quick-more" data-act="taskNew">Подробнее</button></div></section>`;
   const head=v==='inbox'?'Без проекта':v.startsWith('p:')?projName(v.slice(2)):({today:'Сегодня',upcoming:'Предстоящие',all:'Все задачи',done:'Готово',cal:'Календарь'})[v]||'';
-  const bar=`<div class="row-between" style="margin-bottom:10px"><button class="btn small proj-btn" data-act="projToggle">☰ Проекты</button><b class="fname" style="font-size:16px">${esc(head)}</b></div>`;
+  const bar=`<div class="task-bar ${inProj||v==='inbox'?'show-title':''}"><button class="btn small proj-btn" data-act="projToggle">${icon('folder')} Проекты</button><h2>${esc(head)}</h2>
+    ${v==='today'?`<button class="day-mode" data-act="dayMode" aria-pressed="${groupDay()}">${icon('list')}${groupDay()?'Одним списком':'По времени'}</button>`:''}</div>`;
   return `<div class="tasks-layout"><aside class="proj-side ${UI.projOpen?'open':''}" aria-label="Проекты">${projSide(UI.sub.tasks)}</aside>${UI.projOpen?'<div class="side-bg" data-act="projToggle"></div>':''}
     <div style="min-width:0">${bar}${v==='cal'?tasksCal():qa+tasksBody(UI.sub.tasks)}</div></div>`;
 }
@@ -3871,7 +3950,7 @@ function tasksBody(v){
     const tod=open.filter(t=>nf(t)&&tToday(t,tk)&&onDay(t)&&(!t.deadline||t.deadline===tk)).sort(sortT);
     const dl=open.filter(t=>nf(t)&&tToday(t,tk)&&onDay(t)&&t.deadline&&t.deadline>tk).sort((a,b)=>(+b.priority||0)-(+a.priority||0)||a.deadline.localeCompare(b.deadline));
     const inbox=open.filter(t=>nf(t)&&!t.due&&!t.deadline&&inInbox(t)), anyPart=tod.some(t=>tPart(t));
-    const todH=anyPart?PARTS.map(([k,l])=>tBlock(l,tod.filter(t=>tPart(t)===k))).join('')+tBlock('В любое время',tod.filter(t=>!tPart(t))):tBlock('Сегодня',tod);
+    const todH=groupDay()&&anyPart?PARTS.map(([k,l])=>tBlock(l,tod.filter(t=>tPart(t)===k))).join('')+tBlock('В любое время',tod.filter(t=>!tPart(t))):tBlock('К выполнению',tod);
     const rest=(over.length||tod.length?tBlock('<span class="neg">Просрочено</span>',over)+todH:dl.length||foc.length?'':emptyCard('На сегодня всё чисто','Добавьте задачу выше или загляните в «Календарь».'))
       +tBlock('В работе — до крайнего срока',dl)+(inbox.length?tBlock('Без проекта и без срока',inbox):'')+tBlock('Сделано сегодня',doneT);
     if(!foc.length) return rest;
@@ -5005,9 +5084,8 @@ const payBlock=(title,l)=>l.length?`<section class="card"><div class="ghead">${t
 const payActions=()=>`<div class="actions" style="margin-top:0"><button class="btn primary" data-act="add" data-kind="payment">+ Платёж</button>${payCandidates().length?'<button class="btn" data-act="payImport">Взять из бюджета</button>':''}</div>`;
 function viewPay(){
   if(UI.page&&UI.page.kind==='pay'){ const p=S.payments.find(x=>x.id===UI.page.id); if(p) return viewPayPage(p); UI.page=null; }
-  if(!S.payments.length) return firstStep('pay','Регулярных платежей пока нет','Ипотека, рассрочки, коммуналка, связь. Добавьте их — перед сроком появится напоминание, а отметка «оплачено» сама запишется в факт бюджета.',payActions());
   const v=UI.sub.pay||'upcoming', seg=`<div class="seg pseg">${SECTIONS.find(x=>x.id==='pay').tabs.map(([id,t])=>`<button class="${id===v?'on':''}" data-act="paySub" data-v="${id}">${t}</button>`).join('')}</div>`;
-  return seg+(v==='month'?payMonth():v==='all'?payAll():payUpcoming());
+  return seg+(v==='month'?payMonth():!S.payments.length?firstStep('pay','Регулярных платежей пока нет','Доходы и траты уже доступны на вкладке «Календарь». Добавьте платежи, чтобы видеть напоминания.',payActions()):v==='all'?payAll():payUpcoming());
 }
 function payUpcoming(){
   const t=TODAY(), tk=todayK(), wk=dkey(addDays(t,7)), mS=dkey(new Date(t.getFullYear(),t.getMonth(),1)), mE=dkey(new Date(t.getFullYear(),t.getMonth()+1,0)), nE=dkey(new Date(t.getFullYear(),t.getMonth()+2,0));
@@ -5021,20 +5099,128 @@ function payUpcoming(){
     ${payBlock(MN[(t.getMonth()+1)%12],occ.filter(o=>o.due>mE&&o.due>wk))}
     ${occ.some(o=>o.due>=tk||(!o.paid&&o.due>=(o.p.created||'')))?'':emptyCard('','До конца следующего месяца платежей нет.')}${payActions()}`;
 }
+// Календарь объединяет факты бюджета и напоминания, не создавая второй журнал.
+function monthEntries(month){
+  const out=[],logs=S.expLog.filter(x=>x.month===month);
+  for(const f of S.facts){
+    if(f.month!==month)continue;
+    const it=S.items.find(x=>x.id===f.item),cat=TYPE_CAT[it?.type];
+    if(!it||!['exp','inc'].includes(cat))continue;
+    const pool=logs.filter(x=>x.item===it.id).reverse();
+    for(const value of factTerms(f.value)||[evalExpr(f.value)]){
+      if(!Number.isFinite(value)||value===0)continue;
+      const i=pool.findIndex(x=>+x.amount===value),log=i>=0?pool.splice(i,1)[0]:null;
+      const day=log?.day?.slice(0,7)===month?log.day:'';
+      out.push({it,cat,value,day,actual:true});
+    }
+  }
+  return out;
+}
+function calendarEntries(m){
+  const key=mKey(m),first=parseD(key+'-01'),last=addDays(addMonthsKD(first,1),-1);
+  const entries=monthEntries(key),facts=mapFacts(S.facts,'item'),j=C.months.indexOf(m);
+  for(const it of S.items){
+    if(TYPE_CAT[it.type]!=='inc'||!it.start||!+it.amount||facts[it.id]?.[key]!=null)continue;
+    const start=mIdx(it.start),gap=m-start,n=Math.round(+it.period||0);
+    if(start==null||gap<0||it.end&&m>mIdx(it.end)||(n>0?gap%n!==0:gap!==0))continue;
+    const date=addMonthsKD(parseD(it.start),gap);
+    const value=j<0?+it.amount:C.rows.find(r=>r.it===it)?.plan[j]??+it.amount;
+    if(value)entries.push({day:dkey(date),value,cat:'inc',it,actual:false});
+  }
+  for(const o of payOcc(dkey(first),dkey(last))){
+    const value=payAmt(o);
+    const linked=o.p.item&&entries.find(x=>x.cat==='exp'&&x.it?.id===o.p.item&&x.actual&&!x.payment&&x.value===value);
+    if(!linked){
+      entries.push({day:o.due,value,cat:'exp',payment:o,actual:!!o.paid});
+    }else{
+      linked.payment=o;
+      linked.day=o.due;
+    }
+  }
+  return entries.sort((a,b)=>(a.day||'z').localeCompare(b.day||'z'));
+}
+const moneyTotal=(rows,cat)=>rows.reduce((s,x)=>s+(x.cat===cat?x.value:0),0);
+function moneyStats(rows){
+  const inc=moneyTotal(rows,'inc'),exp=moneyTotal(rows,'exp'),fact=rows.filter(x=>x.actual);
+  return `<div class="cash-stats">
+  <div><span>Доходы</span><b class="pos">${rub(inc)}</b><small>Получено ${rub(moneyTotal(fact,'inc'))}</small></div>
+  <div><span>Расходы</span><b>${rub(exp)}</b><small>Учтено ${rub(moneyTotal(fact,'exp'))}</small></div>
+  <div><span>Разница</span><b class="${inc-exp<0?'neg':''}">${rub(inc-exp)}</b><small>По календарю</small></div></div>`;
+}
+function newMovement(cat,day,id){
+  const income=cat==='inc',type=income?'Разовый доход':'Разовая покупка';
+  const choices=S.items.filter(it=>TYPE_CAT[it.type]===cat);
+  const form=planForm(income?'Записать доход':'Записать расход',
+    planField('amount','Сумма, ₽','','number','min="0.01" required')+
+    planField('day','Дата',day||todayK(),'date','required max="'+todayK()+'"')+
+    planSelect('item','Статья',id||'',[['','Новая разовая статья'],...choices.map(x=>[x.id,x.name])])+
+    planField('name','Название новой статьи','','text','maxlength="120"')+
+    '<p class="hint">Сумма добавится к факту выбранного месяца. Для статьи с планом факт заменяет план в расчёте бюджета.</p>',v=>{
+      const month=v.day.slice(0,7);
+      if(!C.keys.includes(month))return 'Выберите дату в пределах периода бюджета';
+      if(!(v.amount>0)||v.day>todayK())return 'Проверьте сумму и дату';
+      let it=choices.find(x=>x.id===v.item);
+      if(!it){
+        if(!v.name)return 'Введите название';
+        it={id:uid(),type,name:v.name,period:0,amount:null,start:v.day,end:'',owner:'me',fund:'',comment:''};
+        S.items.push(it);
+      }
+      const d=parseD(v.day),now=new Date();d.setHours(now.getHours(),now.getMinutes());
+      factWhen=d;
+      try{addFactTerm(it.id,month,String(r2(v.amount)),'');}finally{factWhen=null;}
+      UI.month=UI.payM=mIdx(v.day);UI.payDay=v.day;
+      UI.ledger=null;
+      persist('facts',...(v.item?[]:['items']));
+      toast(income?'Доход записан':'Расход записан');
+    });
+  const fields=form.elements;
+  fields.namedItem('item').onchange=()=>{
+    fields.namedItem('name').closest('.field').hidden=!!fields.namedItem('item').value;
+    fields.namedItem('name').required=!fields.namedItem('item').value;
+  };
+  fields.namedItem('item').onchange();
+  fields.amount.focus();
+}
+function financeActions(){
+  return `<div class="cash-actions">
+    <button class="btn" data-act="movement" data-cat="inc">+ Доход</button>
+    <button class="btn" data-act="movement" data-cat="exp">+ Расход</button>
+    ${secOn('pay')?`<button class="btn" data-act="cashCalendar">${icon('cal')} Календарь</button>`:''}
+    </div>`;
+}
+function calAmount(n){
+  const a=Math.abs(n);
+  return (n<0?'−':'')+(a>=999500?fmt1(a/1e6)+'м':a>=1000?(a>=10000?Math.round(a/1000):fmt1(a/1000))+'к':fmt(a));
+}
 function payMonth(){
-  const t=TODAY(), m=UI.payM!=null?UI.payM:t.getFullYear()*12+t.getMonth(), y=Math.floor(m/12), mo=m%12;
-  const first=new Date(y,mo,1), last=new Date(y,mo+1,0), occ=payOcc(dkey(first),dkey(last)), by={}, tk=todayK();
-  occ.forEach(o=>(by[o.due]||(by[o.due]=[])).push(o));
-  const sel=UI.payDay&&UI.payDay.startsWith(mKey(m))?UI.payDay:null, cells=[];
-  for(let k=0;k<wd(first);k++) cells.push('<span></span>');
-  for(let d=1; d<=last.getDate(); d++){ const k=dkey(new Date(y,mo,d)), l=by[k]||[], allPaid=l.length&&l.every(o=>o.paid), over=l.some(o=>!o.paid&&k<tk&&k>=(o.p.created||''));
-    cells.push(`<button class="pday ${l.length?'has':''} ${allPaid?'paid':''} ${over?'over':''} ${k===tk?'today':''} ${k===sel?'sel':''}" data-act="payDay" data-d="${k}" aria-label="${d} ${MG[mo]}${l.length?', платежей: '+l.length:''}"><b>${d}</b>${l.length?`<span class="num">${compact(l.reduce((s,o)=>s+payAmt(o),0))}</span>`:''}</button>`); }
-  const list=sel?occ.filter(o=>o.due===sel):occ, sum=l=>l.reduce((s,o)=>s+payAmt(o),0);
-  return `<section class="card"><div class="row-between"><button class="btn small" data-act="payM" data-d="-1" aria-label="Предыдущий месяц">‹</button><h3>${MN[mo]} ${y}</h3><button class="btn small" data-act="payM" data-d="1" aria-label="Следующий месяц">›</button></div>
-    <p class="hint" style="text-align:center;margin:4px 0 8px">Всего ${rub(sum(occ))} · оплачено ${rub(sum(occ.filter(o=>o.paid)))}</p>
+  const m=UI.payM??selMonth(),y=Math.floor(m/12),mo=m%12,key=mKey(m),first=new Date(y,mo,1),last=new Date(y,mo+1,0);
+  const entries=calendarEntries(m),tk=todayK(),sel=UI.payDay?.startsWith(key)?UI.payDay:null;
+  const cells=Array(wd(first)).fill('<span></span>');
+  for(let d=1;d<=last.getDate();d++){
+    const day=dkey(new Date(y,mo,d)),rows=entries.filter(x=>x.day===day);
+    const inc=moneyTotal(rows,'inc'),exp=moneyTotal(rows,'exp');
+    const over=rows.some(x=>x.payment&&!x.payment.paid&&day<tk&&day>=(x.payment.p.created||''));
+    cells.push(`<button class="pday ${rows.length?'has':''} ${over?'over':''} ${day===tk?'today':''} ${day===sel?'sel':''}" data-act="payDay" data-d="${day}" aria-pressed="${day===sel}" aria-label="${d} ${MG[mo]}, доходы ${rub(inc)}, расходы ${rub(exp)}">
+      <b>${d}</b>${inc?`<span class="inflow">${inc>0?'+':''}${calAmount(inc)}</span>`:''}${exp?`<span class="outflow">${calAmount(-exp)}</span>`:''}</button>`);
+  }
+  const group=new Map();
+  for(const row of entries){
+    if(sel&&sel!==row.day)continue;
+    if(!group.has(row.day))group.set(row.day,[]);
+    group.get(row.day).push(row);
+  }
+  const dated=sel&&sel<=tk?sel:'';
+  return `<section class="card cash-month"><div class="row-between"><button class="nav-btn" data-act="payM" data-d="-1" aria-label="Предыдущий месяц">‹</button>
+    <button class="month-reset" data-act="payNow" title="Перейти к текущему месяцу">${MN[mo]} ${y}</button>
+    <button class="nav-btn" data-act="payM" data-d="1" aria-label="Следующий месяц">›</button></div>
+    ${moneyStats(entries)}
     <div class="pcal">${WD.map(w=>`<i>${w}</i>`).join('')}${cells.join('')}</div>
-    <p class="hint" style="margin:8px 0 0">Зелёный — оплачено, красный — просрочено. Нажмите на день, чтобы увидеть его платежи.</p></section>
-    ${payBlock(sel?dayLabel(sel):'Все платежи месяца',list)||emptyCard('',sel?'В этот день платежей нет.':'В этом месяце платежей нет.')}`;
+    <div class="cash-key"><span class="inflow">↑ Доход</span><span class="outflow">↓ Расход</span><span>к — тысячи</span></div>
+    <p class="hint">Платежи показаны по сроку. Полный бюджет с фондами — в «Месяце».</p>
+    <div class="cash-actions">${['inc','exp'].map(cat=>`<button class="btn" data-act="movement" data-day="${dated}" data-cat="${cat}">+ ${cat==='inc'?'Доход':'Расход'}</button>`).join('')}<button class="btn" data-act="add" data-kind="payment">+ Платёж</button></div></section>
+    <section class="card cash-list"><div class="row-between"><h3>${sel?'За '+dRu(sel):'Операции месяца'}</h3>${sel?`<button class="more" data-act="payDay" data-d="${sel}">Весь месяц</button>`:''}</div>
+    ${[...group].map(([day,rows])=>`<div class="cash-day"><span>${day?dayLabel(day):'Без точной даты'}</span><b>${rub(moneyTotal(rows,'inc')-moneyTotal(rows,'exp'))}</b></div>
+      ${rows.map(x=>x.payment?payRow(x.payment):`<button class="list-row" data-act="factOpen" data-key="${esc(x.it.id+'|'+key)}"><div class="m"><div class="fname">${esc(x.it.name)}</div><div class="fsub">${x.actual?(x.cat==='inc'?'Получено':'Расход'):'Ожидается'}</div></div><b class="num ${x.cat==='inc'?'pos':''}">${x.cat==='inc'?'+':'−'}${rub(x.value)}</b></button>`).join('')}`).join('')||'<p class="hint">Пока нет операций.</p>'}</section>`;
 }
 function payAll(){
   const rows=S.payments.map(p=>({p,n:payNext(p)})).sort((a,b)=>(a.n||'9999').localeCompare(b.n||'9999'));
@@ -5710,6 +5896,9 @@ const secOn=id=>!(S&&S.settings.hidden||[]).includes(id);
 // настройки группами: у каждой — заголовок с линейным значком (SG_IC: прежний эмодзи → значок); содержимое и действия прежние
 const SG_IC={'🔗':'refresh','☁️':'cloud','📅':'cal','🎨':'palette','🧩':'grid','🔔':'bell','🔒':'lock','💾':'save','🗂':'box','📱':'phone'};
 function openSettings(){
+  const sheet=document.getElementById('sheet');
+  const prev=sheet.hidden?null:sheet.querySelector('.settings-pane');
+  const last=prev?.dataset.current,offset=prev?.scrollTop||0;
   const N=bodyNorm(), g=(t,h)=>{ if(!h) return ''; const [ic,...w]=t.split(' '); return `<section class="sgroup"><h4>${icon(SG_IC[ic]||'grid')}${w.join(' ')}</h4>${h}</section>`; };
   openSheet(`<div class="shead"><h2>Настройки</h2><button class="icon-btn sx" data-act="sheetClose" aria-label="Закрыть">✕</button></div>
     <button class="srow" data-act="bodyOpen"><span class="srow-ic" aria-hidden="true">${icon('user')}</span><span><b>Мои данные</b><small>${N?`${N.sex==='m'?'муж.':'жен.'}, ${N.age} ${plural(N.age,'год','года','лет')}, ${N.h} см, ${fmt1(N.kg)} кг — норма питания и воды`:'Пол, возраст, рост, вес — для нормы питания и воды'}</small></span><span class="chev">›</span></button>
@@ -5732,6 +5921,44 @@ function openSettings(){
       <button class="srow" data-act="moreOpen" data-v="trash"><span class="srow-ic" aria-hidden="true">${icon('trash')}</span><span><b>Корзина</b><small>${S.trash.length?S.trash.length+' '+plural(S.trash.length,'запись','записи','записей')+' · хранятся 30 дней':'пусто'}</small></span></button>`)}
     ${g('📱 Приложение',nativeApp())}
     </div><div class="actions stick"><span class="sp"></span><button class="btn primary" data-act="sheetClose">Готово</button></div>`);
+  const pane=sheet.querySelector(':scope > .form'),profile=sheet.querySelector(':scope > .srow');
+  pane.classList.add('settings-pane');
+  pane.prepend(profile);
+  const groups=[...pane.children];
+  const titles=groups.map(el=>el.querySelector('h4,b').textContent.trim());
+  const nav=document.createElement('nav');
+  nav.className='settings-index';
+  nav.setAttribute('aria-label','Разделы настроек');
+  nav.innerHTML=`<input type="search" placeholder="Поиск в настройках" aria-label="Поиск в настройках" autocomplete="off">
+    <div>${groups.map((el,i)=>`<button type="button" data-group="${i}">${el.querySelector('svg')?.outerHTML||icon('gear')}<span>${esc(titles[i])}</span></button>`).join('')}</div>
+    <p class="hint" hidden>Ничего не найдено</p>`;
+  pane.before(nav);
+  const back=document.createElement('button');
+  back.className='settings-back'; back.textContent='‹ Все настройки';
+  pane.before(back);
+  const search=nav.querySelector('input'),buttons=[...nav.querySelectorAll('button')];
+  const searchText=groups.map(el=>[el.textContent,...Array.from(el.querySelectorAll('[placeholder],[aria-label]'),n=>[n.placeholder,n.getAttribute('aria-label')].join(' '))].join(' ').toLowerCase());
+  const mobile=matchMedia('(max-width:719px)');
+  function select(i,detail=true){
+    pane.dataset.current=String(i);
+    sheet.classList.toggle('settings-detail',detail);
+    groups.forEach((el,j)=>{el.hidden=j!==i;buttons[j].setAttribute('aria-current',String(i===j));});
+    pane.scrollTop=0;
+    if(detail&&mobile.matches)back.focus({preventScroll:true});
+  }
+  buttons.forEach((btn,i)=>btn.onclick=()=>select(i));
+  search.oninput=()=>{
+    const q=search.value.trim().toLowerCase();
+    buttons.forEach((b,i)=>b.hidden=!searchText[i].includes(q));
+    const first=buttons.findIndex(b=>!b.hidden);
+    nav.querySelector('p').hidden=first>=0;
+    select(first,false);
+  };
+  search.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)buttons.find(b=>!b.hidden)?.click();};
+  back.onclick=()=>{sheet.classList.remove('settings-detail');buttons[+pane.dataset.current]?.focus();};
+  select(last!=null&&groups[+last]?+last:1,!!prev&&sheet.classList.contains('settings-detail'));
+  pane.scrollTop=offset;
+  sheet.scrollTop=0;
 }
 
 /* ---------- перетаскивание статей ---------- */
@@ -6145,7 +6372,8 @@ function setListFact(list,idKey,id,month,val){
 // история трат: каждая новая сумма в факте — запись с датой и временем (factWhen — время из виджета)
 let factWhen=null;
 function logFact(item,month,was,now){
-  const a=factTerms(was)||[], b=factTerms(now); if(!b) return;
+  const terms=s=>factTerms(s)??[evalExpr(s)].filter(Number.isFinite);
+  const a=terms(was), b=terms(now);
   const d=factWhen||new Date(), day=dkey(d), time=String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
   b.forEach(v=>{ const k=a.indexOf(v); if(k>=0){ a.splice(k,1); return; } S.expLog.push({id:uid(),day,time,item,month,amount:v}); });
 }
@@ -6324,7 +6552,7 @@ document.addEventListener('click',e=>{
   else if(a==='contribDel'){ const i=S.invContribs.findIndex(c=>c.id===b.dataset.cid); if(i<0) return;
     const c=S.invContribs[i]; if(!confirm('Удалить пополнение '+rub(numOr(c.amount,0))+' от '+dRu(c.date)+'?')) return;
     S.invContribs.splice(i,1); persist('invContribs'); render(); }
-  else if(a==='mprev'||a==='mnext'){ UI.month=selMonth()+(a==='mprev'?-1:1); render(); }
+  else if(a==='mprev'||a==='mnext'){ UI.month=UI.payM=selMonth()+(a==='mprev'?-1:1);UI.payDay=null; render(); }
   else if(a==='showAll'){ UI.showAll=!UI.showAll; render(); }
   else if(a==='avgAll'){ UI.avgAll=!UI.avgAll; render(); }
   else if(a==='balMode'){ UI.balMode=b.dataset.v; saveUI(); render(); }
@@ -6429,7 +6657,9 @@ document.addEventListener('click',e=>{
   else if(a==='nfmt') noteCmd(b.dataset.cmd,b.dataset.val);
   else if(a==='payMark') payMark(b.dataset.id,b.dataset.due);
   else if(a==='payOpen'){ UI.page={kind:'pay',id:b.dataset.id}; go(); }
-  else if(a==='payM'){ const t=TODAY(); UI.payM=(UI.payM!=null?UI.payM:t.getFullYear()*12+t.getMonth())+(+b.dataset.d); UI.payDay=null; render(); }
+  else if(a==='movement')newMovement(b.dataset.cat,b.dataset.day);
+  else if(a==='cashCalendar'){UI.section='pay';UI.sub.pay='month';UI.payM=selMonth();UI.payDay=null;saveUI();go();}
+  else if(a==='payM'||a==='payNow'){UI.payM=a==='payNow'?C.curM:(UI.payM??selMonth())+(+b.dataset.d);if(C.months.includes(UI.payM))UI.month=UI.payM;UI.payDay=null;render();}
   else if(a==='payDay'){ UI.payDay=UI.payDay===b.dataset.d?null:b.dataset.d; render(); }
   else if(a==='payImport') openPayImport();
   else if(a==='payImportDo'){ const ids=[...document.querySelectorAll('#payImp input:checked')].map(x=>x.value); if(!ids.length){ toast('Ничего не выбрано'); return; }
@@ -6448,6 +6678,7 @@ document.addEventListener('click',e=>{
   else if(a==='histToggle'){ UI.histOpen=!UI.histOpen; render(); }
   else if(a==='loginLater'){ try{ localStorage.setItem(LOGIN_ASK,b.dataset.v==='never'?'never':dkey(addDays(TODAY(),7))); }catch(err){} render(); }
   else if(a==='tFocus'){ const t=curTask(); if(t) setFocus(t,!isFocus(t)); }
+  else if(a==='dayMode'){try{localStorage.setItem(GROUP_DAY,groupDay()?'0':'1');}catch(e){}render();}
   else if(a==='focusDim'){ try{ localStorage.setItem(FOCUS_DIM,focusDim()?'0':'1'); }catch(e){} render(); }
   else if(a==='tPrio'){ const t=curTask(); if(!t) return; t.priority=b.dataset.v; persist('tasks'); render(); }
   else if(a==='tProj'){ const t=curTask(); if(!t) return; t.project=b.dataset.v; persist('tasks'); render(); }
@@ -6471,7 +6702,7 @@ document.addEventListener('click',e=>{
   else if(a==='trashEmpty'){ if(!S.trash.length||!confirm('Стереть всё из корзины навсегда?')) return; S.trash=[]; persist('trash'); render(); }
   else if(a==='moreOpen'){ if(!document.getElementById('sheet').hidden) closeSheet(); UI.section='more'; UI.detail=null; UI.page={kind:b.dataset.v,off:0}; render(); window.scrollTo(0,0); }
   else if(a==='giftFund'){ UI.section='fin'; UI.tab='funds'; UI.detail=null; UI.page=null; UI.fOpen=b.dataset.id; saveUI(); go(); }
-  else if(a==='paySub'){ UI.sub.pay=b.dataset.v; saveUI(); go(); }
+  else if(a==='paySub'){ UI.sub.pay=b.dataset.v; if(UI.sub.pay==='month'){UI.payM=selMonth();UI.payDay=null;} saveUI(); go(); }
   else if(a==='weekNav'){ UI.page={kind:'week',off:Math.min(0,(UI.page&&UI.page.off||0)+(+b.dataset.d))}; render(); }
   else if(a==='weekOpen'){ UI.section='more'; UI.page={kind:'week',off:+b.dataset.off||0}; UI.detail=null; render(); window.scrollTo(0,0); }
   else if(a==='dayHide'){ try{ localStorage.setItem(DAY_SEEN,b.dataset.k); }catch(e){} render(); }
