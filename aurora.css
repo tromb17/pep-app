@@ -366,3 +366,76 @@
   .ledger-tools{grid-template-columns:minmax(0,1fr) 43%}
   .ledger-tools select{padding:8px 3px}
 }
+
+/* Рабочие экраны семейного бюджета */
+.money-grid,.budget-groups{display:grid;gap:14px;margin-bottom:14px;grid-template-columns:minmax(0,1fr)}
+.money-grid>.card,.budget-groups>.card{margin:0;min-width:0}
+.money-grid .card h3,.wallet h3,.net-track h3{margin:0}
+.money-grid .more,.spending .more,.article-presets .more{font-size:13px;padding:6px 0}
+.money-heading{margin:26px 0 12px}
+.flow-hero{background:linear-gradient(140deg,color-mix(in srgb,var(--accent) 12%,var(--surface)),var(--surface) 85%)!important}
+.flow-hero .hero-l{margin-top:19px;font-size:14px;color:var(--text-2)}
+.flow-hero .hero-n{margin:4px 0 16px;font-size:clamp(28px,4vw,38px);font-weight:650;line-height:1.12}
+.flow-hero .seg button,.month-mode button,.net-track .seg button{font-size:13px;min-height:35px;white-space:normal;line-height:1.2;padding:6px}
+.flow-hero .seg button:last-child{flex:1.6}
+.month-mode{margin:16px 0}
+.flow-parts,.article-presets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:14px 0}
+.flow-parts button,.article-presets button{display:grid;text-align:left;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text);gap:5px;min-width:0;font-size:14px}
+.flow-parts button span,.article-presets small,.article-edit .chk small{display:block;font-size:12px;color:var(--text-2)}
+.flow-parts button:first-child b{color:var(--pos-text)}
+.flow-parts button:hover,.article-presets button:hover,.spend-row:hover{background:var(--accent-soft)}
+.flow-parts b,.wallet-amount,.wallet-pair b,.spend-row b{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.spending .row-between,.net-track .row-between,.wallet .row-between,.ledger-summary .row-between{flex-wrap:wrap;gap:6px}
+.spend-row{display:grid;width:100%;grid-template-columns:minmax(0,1fr) auto;text-align:left;align-items:center;gap:5px 10px;font-size:14px;color:var(--text);background:none;border:none;padding:8px 0}
+.spend-row span{overflow-wrap:anywhere}
+.spend-row i{height:4px;border-radius:4px;grid-column:1/-1;background:var(--accent)}
+.spending .spend-row:nth-of-type(2) i{opacity:.85}
+.spending .spend-row:nth-of-type(n+3) i{opacity:.65}
+.ledger-group .frow{padding:14px 0;align-items:center}
+.ledger-group .ledger-track{height:4px;margin:8px 0}
+.ledger-group [data-state="over"] i{background:var(--neg-text)}
+.ledger-group .fmain,.ledger-group .fname,.ledger-group .m{min-width:0;overflow-wrap:anywhere}
+.ledger-group .fsub{line-height:1.45;font-size:13px}
+.ledger-group .ghead{flex-wrap:wrap;gap:6px}
+.ledger-group .factbtn{min-width:90px;min-height:49px;padding:6px 9px}
+.ledger-group .factbtn small{font-size:12px;color:var(--text-2)}
+.wallet-amount,.net-track>strong{display:inline-block;font-size:25px;letter-spacing:-.4px;margin:10px 0}
+.wallet-pair{display:flex;gap:10px 24px;flex-wrap:wrap;font-size:14px}
+.wallet summary,.article-edit summary{font-size:14px;color:var(--accent);cursor:pointer;padding:10px 0}
+.article-presets{margin:12px 0 0}
+.article-presets button{padding:13px;background:var(--surface-2);border:0;border-left:3px solid var(--mark)}
+#edForm.article-edit{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.article-edit>.field{margin:0;min-width:0}
+.article-edit :is(input,select){max-width:100%;min-width:0}
+.article-edit>.chk,.article-edit>details,.article-preview{grid-column:1/-1}
+.article-preview{font-size:14px;line-height:1.5;padding:12px;background:var(--accent-soft);border-radius:12px}
+@media(min-width:940px){
+ .money-grid,.budget-groups{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .budget-groups{align-items:start}
+ .ledger-tools{grid-template-columns:minmax(0,1fr) 175px auto auto;gap:14px}
+ .money-grid .ledger-line{margin:24px 0}
+ .money-grid .ledger-track{height:8px}
+}
+@media(max-width:550px){
+ .flow-parts{gap:4px}
+ .flow-parts button{padding:8px 4px;font-size:clamp(11px,3.3vw,14px)}
+ .flow-parts button span{font-size:clamp(10px,2.9vw,12px)}
+ .article-presets{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .article-presets button{padding:10px 8px}
+ .article-edit>.field:first-child,.article-edit>.field:nth-child(2){grid-column:1/-1}
+ .article-edit .field select{padding-inline:4px;font-size:14px}
+ .month-mode button,.flow-hero .seg button{font-size:12px}
+}
+@media(max-width:365px){
+ #edForm.article-edit{grid-template-columns:1fr}
+ .flow-parts{grid-template-columns:1fr}
+ .flow-parts button{display:flex;justify-content:space-between;font-size:14px}
+ .flow-parts button span{font-size:13px}
+}
+
+.month-desk{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}
+.month-desk .hero-n{font-size:clamp(22px,4vw,32px);margin:3px 0}
+.month-desk button{background:var(--accent-soft);padding:10px 13px;border-radius:12px;border:none;color:var(--accent);font-size:13px;text-align:right}
+.month-desk button b{display:block;font-size:16px;margin-bottom:3px}
+.month-desk>.wallet-pair,.month-desk>.fsub{grid-column:1/-1}
+.month-explain{font-size:13px;color:var(--text-2)}
