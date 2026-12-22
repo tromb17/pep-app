@@ -884,6 +884,7 @@ body.has-timer{padding-bottom:calc(200px + env(safe-area-inset-bottom))}
 </style>
 <!-- новое оформление — отдельным слоем (design.css) -->
 <link rel="stylesheet" id="designCss" href="design.css">
+<link rel="stylesheet" href="aurora.css">
 
 </head>
 <body>
@@ -898,6 +899,7 @@ body.has-timer{padding-bottom:calc(200px + env(safe-area-inset-bottom))}
 <div class="subnav" id="subnav"></div>
 <main id="view"><div class="skel" aria-label="Загружаю…"><i class="sk-h"></i><i class="sk-c"></i><i class="sk-c sk-s"></i><i class="sk-c"></i></div></main>
 <nav class="bottom" id="bottom"></nav>
+<nav id="rail" aria-label="Разделы"></nav>
 <div class="sheet-bg" id="sheetBg" hidden data-act="sheetClose"></div>
 <div class="sheet" id="sheet" hidden></div>
 <div class="toast" id="toast"></div>
@@ -1016,7 +1018,7 @@ function compute(st,now){
       if(K==null||H==null||m<H) return 0;
       if(I!=null&&m>I) return 0;
       if(per<=0) return m===H?K:0;
-      return ((m-H)%per===0)?K:0;
+      return ((m-H)%per===0)?scheduledAmount(st,it.id,m,K):0;
     });
     const fm=factMap[it.id]||{};
     const fact=keys.map(k=>k in fm?fm[k]:null);
@@ -1340,14 +1342,14 @@ function openHelp(){ const sec=SECTIONS.find(s=>s.id===UI.section)||SECTIONS[0];
 // «?» у заголовка карточки: показать или скрыть ближайшее пояснение ниже
 function toggleQh(b){ const box=b.closest('section,.card,.sheet')||$view; const tip=[...box.querySelectorAll('.qtip')].find(t=>b.compareDocumentPosition(t)&Node.DOCUMENT_POSITION_FOLLOWING);
   if(!tip) return; tip.hidden=!tip.hidden; b.classList.toggle('on',!tip.hidden); b.setAttribute('aria-expanded',String(!tip.hidden)); }
-const FIN_TABS=[['summary','Сводка'],['month','Месяц'],['items','Статьи'],['balance','Баланс'],['funds','Фонды'],['pay','Платежи'],['invest','Инвестиции'],['goal','Цель']];
+const FIN_TABS=[['summary','Сводка'],['month','Месяц'],['capital','Капитал'],['forecast','Что, если?'],['items','Статьи'],['balance','Баланс'],['funds','Фонды'],['pay','Платежи'],['invest','Инвестиции'],['goal','Цель']];
 /* Объединённые разделы: внутри — прежние разделы (свои данные, вкладки, скрытие), сверху переключатель.
    Последний открытый запоминается в UI.sub[группа]. Платежи — вкладкой «Финансов» (раздел 'pay', вкладки финансов сверху). */
 const GROUPS={health:{t:'Здоровье',ids:['train','food']},leisure:{t:'Досуг',ids:['books','movies']}};
 const grpOf=id=>Object.keys(GROUPS).find(g=>GROUPS[g].ids.includes(id))||null;
 const grpIds=g=>GROUPS[g].ids.filter(secOn);
 function grpPick(g){ const v=grpIds(g); return v.includes(UI.sub[g])?UI.sub[g]:v[0]||GROUPS[g].ids[0]; }
-const FIN_MORE=['items','goal']; // нужны реже — в меню «⋯»
+const FIN_MORE=['items','goal','balance','funds','invest']; // нужны реже — в меню «⋯»
 // nav — в нижнем меню; остальные открываются из «Ещё»
 const SECTIONS=[
   {id:'home',title:'Главная',nav:1},
@@ -1357,7 +1359,7 @@ const SECTIONS=[
   {id:'dash',title:'Панель',tabs:[['tiles','Обзор'],['wheel','Колесо'],['trends','Тренды']]},
   {id:'fin',title:'Финансы',tabs:FIN_TABS},
   {id:'habits',title:'Привычки'},
-  {id:'goals',title:'Цели',tabs:[['active','Активные'],['done','Достигнутые']]},
+  {id:'goals',title:'Цели',tabs:[['active','Активные'],['year','План на год'],['horizon','Горизонт'],['done','Достигнутые']]},
   {id:'pay',title:'Платежи',tabs:[['upcoming','Ближайшие'],['month','Календарь'],['all','Все платежи']]},
   {id:'bdays',title:'Люди'},
   {id:'train',title:'Тренировки',tabs:[['home','Тренировка'],['routines','Программы'],['library','Упражнения'],['history','История']]},
@@ -1603,7 +1605,8 @@ const GS_SCHEMA = [
   // с часов и телефона (Health Connect): шаги и сон за день
   { key: 'healthDays', pk: ['date'], sheet: 'Здоровье — дни', cols: [['date', 'Дата', 'd'], ['steps', 'Шаги', 'n'], ['sleep', 'Сон, мин', 'n']] },
   // колесо баланса: оценки по сферам (JSON {сфера:[3 ответа 0–10]}), одна запись в день
-  { key: 'wheel', pk: ['date'], sheet: 'Колесо баланса', cols: [['date', 'Дата', 'd'], ['scores', 'Оценки', 'j'], ['note', 'Заметка', 's']] }
+  { key: 'wheel', pk: ['date'], sheet: 'Колесо баланса', cols: [['date', 'Дата', 'd'], ['scores', 'Оценки', 'j'], ['note', 'Заметка', 's']] },
+  { key: 'strategy', sheet: 'Планы и капитал', cols: [['id', 'ID (не менять)', 's'], ['kind', 'Тип', 's'], ['body', 'Параметры (служебное)', 'j']] }
 ];
 const GS_SETTINGS_SHEET = 'Настройки';
 const GS_SETTINGS = [
@@ -1789,6 +1792,15 @@ const saveUI=()=>{ try{ localStorage.setItem(UI_KEY,JSON.stringify({section:UI.s
 /* Перевод данных в текущий формат. Возвращает [данные, был ли перевод формата]. */
 function normalize(d){
   d=d?clone(d):{};
+  // Старые развёртывания Apps Script читают только знакомые им листы.
+  if(d.settings?.home?.strategy?.format==='plans-v1'){
+    const {rows,templates}=d.settings.home.strategy;
+    d.settings.home.strategy=rows.map(r=>r.kind==='forecast'?{id:r.id,kind:r.kind,body:clone({...templates[r.ref],...r.body})}:r);
+  }
+  if(Array.isArray(d.settings?.home?.strategy)){
+    if(!d.strategy?.length)d.strategy=d.settings.home.strategy;
+    delete d.settings.home.strategy;
+  }
   const base=DEFAULT_DATA;
   const o={version:numOr(d.version,1),
     settings:Object.assign({},base.settings,d.settings||{}),
@@ -1798,6 +1810,7 @@ function normalize(d){
     goal:Object.assign({name:'',target:0,date:'',start:''},d.goal||{}), goalFacts:d.goalFacts||[],
     habits:d.habits||[], habitLog:d.habitLog||[],
     tasks:d.tasks||[], goals:d.goals||[], goalSteps:d.goalSteps||[], books:d.books||[], notes:d.notes||[],
+    strategy:Array.isArray(d.strategy)?d.strategy:[],
     foodLog:d.foodLog||[], waterLog:d.waterLog||[], weightLog:d.weightLog||[],
     exercises:d.exercises||[], routines:d.routines||[], workouts:d.workouts||[], trainActive:d.trainActive||null,
     projects:d.projects||[], fundSpend:d.fundSpend||[], payments:d.payments||[], payLog:d.payLog||[],
@@ -1948,6 +1961,7 @@ const dirtyKeys=new Set();
 const isDirty=()=>dirtyAll||dirtyKeys.size>0;
 function persist(...keys){
   DATA_VER++;
+  if(keys.includes('strategy')&&legacyPlanStorage()&&!keys.includes('settings'))keys.push('settings');
   if(!canSave){ setSync('err','Не сохранено: нет связи с таблицей'); return; }
   if(keys.includes('facts')&&!keys.includes('expLog')) keys.push('expLog');
   if(!keys.length) dirtyAll=true; else keys.forEach(k=>dirtyKeys.add(k));
@@ -1960,11 +1974,32 @@ function keepLocal(){
   try{ localStorage.setItem(LS_KEY,JSON.stringify(S)); }catch(e){}
   try{ if(isDirty()||saving) localStorage.setItem(PEND_KEY,JSON.stringify(dirtyAll||saving?{all:true}:{keys:[...dirtyKeys]})); else localStorage.removeItem(PEND_KEY); }catch(e){}
 }
+function legacyPlanStorage(){return REMOTE&&!REMOTE.g&&!baseGet().strategySheet;}
+// Старый Apps Script хранит планы в одной ячейке. Повторяющиеся поля сценариев пишем один раз.
+function compactPlans(plans){
+  if(JSON.stringify(plans).length<40000)return plans;
+  const templates=[], encoded=[];
+  const rows=plans.map(row=>{
+    if(row.kind!=='forecast')return row;
+    const fields=Object.entries(row.body), keys=Object.keys(row.body).sort().join('\n');
+    const ref=encoded.findIndex(t=>t.keys===keys);
+    if(ref<0){
+      encoded.push({keys,values:new Map(fields.map(([k,v])=>[k,JSON.stringify(v)]))});
+      return {id:row.id,kind:row.kind,ref:templates.push(row.body)-1,body:{}};
+    }
+    const body=Object.fromEntries(fields.filter(([k,v])=>encoded[ref].values.get(k)!==JSON.stringify(v)));
+    return {id:row.id,kind:row.kind,ref,body};
+  });
+  return {format:'plans-v1',templates,rows};
+}
 function payload(keys){
   // для читаемости таблицы: рядом с ID кладём название и посчитанную сумму
   const names=list=>{ const m={}; list.forEach(x=>m[x.id]=x.name); return m; };
   const items=names(S.items), ins=names(S.insurance), grp=names(S.invGroups), poss=names(S.invPositions), hab=names(S.habits);
   const p=clone(S);
+  if(legacyPlanStorage()&&S.strategy?.length){
+    p.settings.home={...p.settings.home,strategy:compactPlans(S.strategy)};
+  }
   p.facts.forEach(f=>{ f.itemName=items[f.item]||''; f.sum=evalExpr(f.value); });
   p.insFacts.forEach(f=>{ f.insName=ins[f.ins]||''; f.sum=evalExpr(f.value); });
   p.invPositions.forEach(x=>{ x.groupName=grp[x.group]||''; });
@@ -2026,6 +2061,11 @@ function flush(){
   const keys=dirtyAll?null:[...dirtyKeys];
   dirtyAll=false; dirtyKeys.clear(); saving=true;
   const p=payload('obj'), B=baseGet(), patch=B.srv>=2?diffPatch(p,keys):null;
+  if(legacyPlanStorage()&&p.settings.home?.strategy&&JSON.stringify(p.settings.home).length>48000){
+    saving=false;dirtyAll=true;keepLocal();
+    setSync('err','Копия на устройстве. Для синхронизации планов обновите Apps Script.');
+    return;
+  }
   // старый скрипт не умеет по записям — шлём разделы целиком, как раньше
   const body=JSON.stringify(patch?{keys,patch,data:{version:p.version,settings:p.settings,goal:p.goal,trainActive:p.trainActive}}:{keys,data:p});
   server('saveState',body).then(()=>{ saving=false; if(REMOTE) keepLocal();
@@ -2036,9 +2076,19 @@ function flush(){
         clearTimeout(retryT); retryT=setTimeout(()=>{ if(isDirty()) flush(); },30000); }
       else setSync('err','Ошибка сохранения: '+errText(err)); });
 }
-window.addEventListener('beforeunload',e=>{ if(REMOTE){ keepLocal(); return; } if(isDirty()||saving){ e.preventDefault(); e.returnValue=''; } });
+// На телефоне вкладку могут закрыть раньше, чем сработает таймер локальной записи.
+function flushLocalChanges(){
+  if(REMOTE||!canSave||!isDirty()) return;
+  clearTimeout(saveTimer);
+  flush();
+}
+window.addEventListener('beforeunload',e=>{
+  if(REMOTE){ keepLocal(); return; }
+  flushLocalChanges();
+  if(isDirty()||saving){ e.preventDefault(); e.returnValue=''; }
+});
 window.addEventListener('online',()=>{ if(!REMOTE) return; if(isDirty()) flush(); else pullRemote(); });
-document.addEventListener('visibilitychange',()=>{ if(!REMOTE) return; if(!document.hidden) gsAutoUntil=Date.now()+5000;
+document.addEventListener('visibilitychange',()=>{ if(!REMOTE){ if(document.hidden) flushLocalChanges(); return; } if(!document.hidden) gsAutoUntil=Date.now()+5000;
   if(document.hidden){ keepLocal(); if(isDirty()) flush(); }
   else if(isDirty()) flush(); else if(Date.now()-lastPull>120000) pullRemote(); });
 /* Окошко из виджета (Android) копит задачи и заметки в телефоне. Забираем их в план,
@@ -2102,7 +2152,7 @@ function notifPlan(){
   const now=Date.now(), t=TODAY(), H=14, yrs=n=>n+' '+plural(n,'год','года','лет'), dd=n=>n+' '+plural(n,'день','дня','дней');
   const at=(k,hm)=>{ const d=parseD(k), [h,m]=String(hm||'09:00').split(':').map(Number); return new Date(d.getFullYear(),d.getMonth(),d.getDate(),h||0,m||0).getTime(); };
   const push=(id,ts,title,text,action)=>{ if(ts>now&&ts<now+(H+1)*864e5) out.push({id,at:ts,title,text,action}); };
-  if(c.pay) payOcc(todayK(),dkey(addDays(t,H+8))).forEach(o=>{ if(o.paid) return; const r=numOr(o.p.remind,3), amt=rub(numOr(o.p.amount,0));
+  if(c.pay) payOcc(todayK(),dkey(addDays(t,H+8))).forEach(o=>{ if(o.paid) return; const r=numOr(o.p.remind,3), amt=rub(payAmt(o));
     if(r>0) push('pay|'+o.p.id+'|'+o.due+'|r',at(dkey(addDays(parseD(o.due),-r)),'10:00'),'Платёж через '+dd(r)+': '+o.p.name,amt+' · '+dayLabel(o.due).toLowerCase(),'pay');
     push('pay|'+o.p.id+'|'+o.due,at(o.due,'10:00'),'Сегодня платёж: '+o.p.name,amt,'pay'); });
   if(c.bd) S.gifts.forEach(g=>{ const n=bdNext(g); if(!n) return; const k=dkey(n), r=numOr(g.remind,3), age=g.byear?n.getFullYear()-g.byear:0;
@@ -2114,16 +2164,16 @@ function notifPlan(){
     const what=x.kind==='end'?'закрытие':x.kind==='am'?'частичное погашение':'погашение';
     push('free|'+x.p.id+'|'+k+'|w',at(dkey(addDays(parseD(k),-7)),'10:00'),'Через неделю освободится '+rub(x.amt),nm+': '+what+' '+dRu(k).slice(0,5)+'. Подумайте, куда реинвестировать','invest');
     push('free|'+x.p.id+'|'+k,at(k,'10:00'),'Сегодня '+what+': '+nm,'Вернётся около '+rub(x.amt)+' — можно реинвестировать','invest'); });
-  if(c.task) S.tasks.forEach(x=>{ if(!x.done&&x.due&&x.time&&x.remind!=='0') push('task|'+x.id+'|'+x.due+'|'+x.time,at(x.due,x.time),x.name,'Задача на '+x.time,'task'); });
+  if(c.task) S.tasks.forEach(x=>{ if(!pausedTask(x)&&!x.done&&x.due&&x.time&&x.remind!=='0') push('task|'+x.id+'|'+x.due+'|'+x.time,at(x.due,x.time),x.name,'Задача на '+x.time,'task'); });
   // напоминание — от даты и времени выполнения; без даты выполнения — от крайнего срока и его времени
-  S.tasks.forEach(x=>{ if(x.done||!(x.due||x.deadline)||x.remind==null||x.remind==='') return; const m=+x.remind; if(!(m>=0)) return;
+  S.tasks.forEach(x=>{ if(pausedTask(x)||x.done||!(x.due||x.deadline)||x.remind==null||x.remind==='') return; const m=+x.remind; if(!(m>=0)) return;
     const dl=!x.due, k=dl?x.deadline:x.due, tm=dl?x.dtime:x.time;
     push('trem|'+x.id+'|'+k+'|'+(tm||'')+'|'+m,at(k,tm||'09:00')-m*6e4,'⏰ '+(x.name||'Задача'),(dl?'Крайний срок '+(tm?'в '+tm:dayLabel(k).toLowerCase()):tm?'Задача на '+tm:'Задача на '+dayLabel(k).toLowerCase())+(tm&&m?' — '+remindTxt(m):''),'task'); });
-  if(c.digest) for(let i=0;i<=H;i++){ const k=dkey(addDays(t,i)), l=S.tasks.filter(x=>!x.done&&x.due&&(i===0?x.due<=k:x.due===k));
+  if(c.digest) for(let i=0;i<=H;i++){ const k=dkey(addDays(t,i)), l=S.tasks.filter(x=>!pausedTask(x)&&!x.done&&x.due&&(i===0?x.due<=k:x.due===k));
     if(l.length) push('digest|'+k,at(k,c.digestAt),'На сегодня '+l.length+' '+plural(l.length,'задача','задачи','задач'),l.slice(0,4).map(x=>x.name).join(', ')+(l.length>4?'…':''),'task'); }
   if(c.habit) for(let i=0;i<=H;i++){ const d=addDays(t,i), k=dkey(d), l=S.habits.filter(h=>h.days[wd(d)]==='1'&&(h.created||'')<=k&&!(HL[h.id]&&HL[h.id].has(k)));
     if(l.length) push('habit|'+k,at(k,c.habitAt),'Не отмечены привычки',l.slice(0,4).map(h=>h.name).join(', ')+(l.length>4?'…':''),'habit'); }
-  if(c.day) for(let i=0;i<=H;i++){ const k=dkey(addDays(t,i)), l=i===0?dayLeft(k):S.tasks.filter(x=>!x.done&&x.due===k);
+  if(c.day) for(let i=0;i<=H;i++){ const k=dkey(addDays(t,i)), l=i===0?dayLeft(k):S.tasks.filter(x=>!pausedTask(x)&&!x.done&&x.due===k);
     push('day|'+k,at(k,c.dayAt),'Итог дня',l.length?'Не сделано: '+l.length+' '+plural(l.length,'задача','задачи','задач')+' — перенести на следующий день?':'Как прошёл день: задачи, привычки, траты','home'); }
   if(c.week) for(let i=0;i<=H;i++){ const d=addDays(t,i); if(wd(d)!==6) continue; const k=dkey(d);
     push('week|'+k,at(k,c.weekAt),'Итоги недели','Сколько сделано, как с привычками и что ждёт на следующей неделе','week'); }
@@ -2136,7 +2186,7 @@ let NSYNC='', NS_S=null;
 function nativeSync(soft){ if(!NATIVE||!S) return; const k=DATA_VER+'|'+todayK(); if(soft===true&&NS_S===S&&NSYNC===k) return; NSYNC=k; NS_S=S; clearTimeout(nativeT); nativeT=setTimeout(()=>{ try{
   NATIVE.schedule(JSON.stringify(notifPlan()));
   const wk=dkey(addDays(TODAY(),7));
-  NATIVE.setWidget(JSON.stringify({today:todayK(),tasks:S.tasks.filter(x=>!x.done&&(x.deadline||x.due&&x.due<=wk)).map(x=>({id:x.id,name:x.name,due:x.due,deadline:x.deadline||'',time:x.time||'',project:x.project||'',priority:+x.priority||0,times:x.times||1,timesDone:x.timesDone||0,repeat:x.repeat||'none',focus:isFocus(x)})),
+  NATIVE.setWidget(JSON.stringify({today:todayK(),tasks:S.tasks.filter(x=>!pausedTask(x)&&!x.done&&(x.deadline||x.due&&x.due<=wk)).map(x=>({id:x.id,name:x.name,due:x.due,deadline:x.deadline||'',time:x.time||'',project:x.project||'',priority:+x.priority||0,times:x.times||1,timesDone:x.timesDone||0,repeat:x.repeat||'none',focus:isFocus(x)})),
     projects:S.projects.filter(p=>p.pin).concat(S.projects.filter(p=>!p.pin)).map(p=>({id:p.id,name:p.name,parent:p.parent||'',color:p.color||'',c:projHex(p.id)})),
     habits:S.habits.map(h=>({id:h.id,name:(h.icon?h.icon+' ':'')+h.name,type:h.type==='count'?'count':'check',target:numOr(h.target,1),unit:h.unit||'',days:h.days||'1111111',created:h.created||''})),
     hday:todayK(),hlog:Object.fromEntries(S.habitLog.filter(l=>l.date===todayK()).map(l=>[l.habit,numOr(l.value,1)])),
@@ -2197,12 +2247,14 @@ function pullRemote(){
     canSave=true;
     if(d){ const srv=+d.srv||0; delete d.srv;
       const raw={}; GS_SCHEMA.forEach(t=>{ raw[t.key]=(Array.isArray(d[t.key])?d[t.key]:[]).map(r=>recKey(t,r||{})).filter(Boolean); });
-      const [o,mig]=normalize(d), same=S&&JSON.stringify(o)===JSON.stringify(S); S=o; keepLocal();
+      const upgrade=Array.isArray(d.strategy)&&!d.strategy.length&&!!d.settings?.home?.strategy;
+      baseGet().strategySheet=Array.isArray(d.strategy);
+      const [o,mig]=normalize(d), same=S&&JSON.stringify(o)===JSON.stringify(S); S=o; keepLocal();autoBackup();
       // загруженное = то, что в таблице: от этого и считаются следующие правки
       const B=baseGet(), p=payload('obj'); B.srv=srv;
       // что normalize убрал (старая корзина и т.п.) — в таблице ещё есть: при следующем сохранении удалится
       GS_SCHEMA.forEach(t=>{ const b=baseOf(t,p[t.key]), have=new Set(b.map(x=>x[0])); raw[t.key].forEach(k=>{ if(!have.has(k)){ have.add(k); b.push([k,'']); } }); B.t[t.key]=b; }); baseKeep();
-      setSync('ok','Загружено из Google Таблицы'); if(!same) render(); if(mig) persist(); applyInbox(); setTimeout(archiveOld,3000); setTimeout(integAuto,4000); }
+      setSync('ok','Загружено из Google Таблицы'); if(!same) render(); if(mig) persist(); else if(upgrade)persist('settings','strategy'); applyInbox(); setTimeout(archiveOld,3000); setTimeout(integAuto,4000); }
     else { if(!S) S=normalize(DEFAULT_DATA)[0]; render(); persist(); toast('Таблица была пустой — отправил в неё данные с этого устройства'); }
   }, err=>{
     if(!S){ canSave=false; S=normalize(DEFAULT_DATA)[0]; render();
@@ -2321,6 +2373,7 @@ function prepare(){
 // поля быстрого ввода: набранный текст переживает перерисовку; после «Добавить» поле очищает обработчик
 const KEEP_IN=['qaTitle','homeTask','tcalNew'];
 function render(){
+  if(!REMOTE||S?.strategy?.length)autoBackup();
   if(LAUNCH){ const a=LAUNCH; LAUNCH=null; setTimeout(()=>launch(a),0); }
   const nav=NAV; prepare(); nativeSync(nav);
   const vk=UI.section+'|'+UI.tab+'|'+UI.sub[UI.section]+'|'+UI.noteFolder; if(vk!==render.vk){ render.vk=vk; UI.listAll=false; }
@@ -2331,6 +2384,13 @@ function render(){
   document.getElementById('secIc').innerHTML=icon(sec.id);
   document.getElementById('bottom').innerHTML=SECTIONS.filter(s=>s.nav).map(s=>`<button class="${s.id===UI.section||(s.id==='more'&&!sec.nav)?'on':''}" data-act="section" data-id="${s.id}">${icon(s.id)}<span>${s.title}</span></button>`).join('');
   const sub=document.getElementById('subnav');
+  const rail=document.getElementById('rail');
+  if(isAurora()){
+    const links=SECTIONS.filter(s=>s.nav||secOn(s.id));
+    rail.innerHTML='<div class="rail-brand"><img src="icons/icon.svg" alt="">Мой план</div>'+
+      links.map(s=>`<button data-act="section" data-id="${s.id}" ${s.id===sec.id?'aria-current="page"':''}>${icon(s.id)}${s.title}</button>`).join('');
+  }else rail.replaceChildren();
+  $view.classList.toggle('overview',isAurora()&&sec.id==='home');
   const isFin=sec.id==='fin'||sec.id==='pay', tabs=isFin?FIN_TABS.filter(([id])=>id!=='pay'||secOn('pay')):sec.tabs;
   if(tabs){ const cur=sec.id==='pay'?'pay':isFin?UI.tab:UI.sub[sec.id]; sub.hidden=false; const more=isFin?FIN_MORE:[], mc=more.includes(cur)&&tabs.find(x=>x[0]===cur);
     sub.innerHTML=tabs.filter(([id])=>!more.includes(id)).map(([id,t])=>`<button class="chip ${id===cur?'on':''}" data-act="tab" data-id="${id}">${t}</button>`).join('')
@@ -2340,6 +2400,7 @@ function render(){
   $view.classList.toggle('wide',UI.section==='tasks');
   const keep={}; for(const id of KEEP_IN){ const e=document.getElementById(id); if(e&&e.value) keep[id]=e.value; }
   $view.innerHTML=viewHtml();
+  cashReadout();
   const pk=UI.section+'|'+(UI.page?UI.page.kind+(UI.page.id||''):'')+'|'+(UI.detail?UI.detail.kind+UI.detail.id:'')+'|'+UI.habit;
   if(render.pk&&pk!==render.pk&&!$view.classList.contains('tab-in-l')&&!$view.classList.contains('tab-in-r')){ $view.classList.remove('v-in'); void $view.offsetWidth; $view.classList.add('v-in'); }
   render.pk=pk;
@@ -2369,7 +2430,7 @@ function viewHtml0(){
     if(UI.detail.kind==='bonds') return viewBonds();
     UI.detail=null;
   }
-  return ({summary:viewSummary,month:viewMonth,items:viewItems,balance:viewBalance,funds:viewFunds,reserves:viewFunds,invest:viewInvest,long:viewInvest,goal:viewGoal}[UI.tab]||viewSummary)();
+  return ({summary:viewSummary,month:viewMonth,capital:capitalView,forecast:forecastView,items:viewItems,balance:viewBalance,funds:viewFunds,reserves:viewFunds,invest:viewInvest,long:viewInvest,goal:viewGoal}[UI.tab]||viewSummary)();
 }
 /* Мягкая перерисовка: поля ввода не трогаем, обновляем только блоки с data-live */
 function softRender(){
@@ -2411,6 +2472,7 @@ function viewSummary(){
   const jj=ms.indexOf(C.curM);
   return `${S.items.length?'':firstStep('fin','Начните с плана','Добавьте в «Статьи» доходы и обычные расходы — приложение посчитает, сколько остаётся каждый месяц.',`<button class="btn small" data-act="tab" data-id="items">Открыть «Статьи»</button>`)}
   <section class="card">${jj>=0?moneyHero(jj):''}${capAt()}</section>
+  ${financeShortcuts()}
   ${fold('now',nowNextCard())}
   ${fold('inc',incYear())}
   ${fold('free',`<section class="card"><h3>Прибыль по месяцам${QH}</h3><p class="hint qtip" hidden>Доходы − расходы − накопления. Там, где введён факт, — по факту.</p><div class="chart" data-chart="free"></div></section>`)}
@@ -3452,16 +3514,30 @@ function moneyHero(j,avgExp,noFact){
 function homeCard(id,title,body,link){
   return `<section class="card" style="--sec:var(--s-${id})"><div class="hhead"><span class="hic">${icon(id)}</span><b>${title}</b>${link?`<button class="more" data-act="section" data-id="${id}">${link} ›</button>`:''}</div>${body}</section>`;
 }
+function homeHabits(due,today){
+  const tk=dkey(today);
+  const days=Array.from({length:7},(_,i)=>addDays(today,i-6));
+  const week=days.map(d=>`<span>${['Пн','Вт','Ср','Чт','Пт','Сб','Вс'][wd(d)]}</span>`).join('');
+  const rows=due.map(h=>{
+    const on=HL[h.id].has(tk), value=HV[h.id].get(tk);
+    const toggle=`<button class="hpill ${on?'on':''}" data-act="hToggle" data-h="${h.id}" data-d="${tk}" aria-pressed="${on}"><i>${on?'✓':value!=null?fmtN(value):''}</i><span>${ico(h)}${esc(h.name)}</span></button>`;
+    if(!isAurora()) return toggle;
+    const cells=days.map(d=>d<HS[h.id].created&&!hState(h,dkey(d))?'<span></span>':hCell(h,d,today)).join('');
+    return `<div class="habit-week">${toggle}<div class="habit-days">${cells}</div></div>`;
+  });
+  if(!isAurora()) return `<div class="hpills">${rows.join('')}</div>`;
+  return `<div class="habit-week habit-dates"><span></span><div class="habit-days">${week}</div></div>${rows.join('')}`;
+}
 function viewHome(){
   const today=TODAY(), tk=todayK(), h=new Date().getHours();
   const hello=h<5?'Доброй ночи':h<12?'Доброе утро':h<18?'Добрый день':'Добрый вечер';
   const WDF=['понедельник','вторник','среда','четверг','пятница','суббота','воскресенье'];
-  let html=`<div class="hello"><b>${hello}</b><span>${WDF[wd(today)]}, ${today.getDate()} ${MG[today.getMonth()]}</span></div>
+  let html=`
   <div class="quick">${secOn('fin')?`<button style="--sec:var(--s-fin)" data-act="quickExp">${icon('fin')}Трата</button>`:''}<button style="--sec:var(--s-notes)" data-act="homeGo" data-v="note">${icon('notes')}Заметка</button>${secOn('pay')?`<button style="--sec:var(--s-pay)" data-act="homeGo" data-v="pay">${icon('pay')}Платежи</button>`:''}</div>`;
   html+=weekHomeCard()+loginCard();
   // задачи: просроченные и на сегодня
   const onDay=t=>repOk(today,t.repeat,t.repeatDays);
-  const open=S.tasks.filter(t=>tNow(t,tk)||isFocus(t)).sort((a,b)=>(isFocus(b)?1:0)-(isFocus(a)?1:0)||(tOver(a,tk)?0:1)-(tOver(b,tk)?0:1)||(a.deadline&&a.deadline>tk?1:0)-(b.deadline&&b.deadline>tk?1:0)||sortT(a,b));
+  const open=S.tasks.filter(t=>!pausedTask(t)&&(tNow(t,tk)||isFocus(t))).sort((a,b)=>(isFocus(b)?1:0)-(isFocus(a)?1:0)||(tOver(a,tk)?0:1)-(tOver(b,tk)?0:1)||(a.deadline&&a.deadline>tk?1:0)-(b.deadline&&b.deadline>tk?1:0)||sortT(a,b));
   const doneN=S.tasks.filter(t=>t.done&&t.doneAt===tk).length, LIM=6;
   const add=`<div class="qa-row" style="margin:2px 0 4px"><input class="inline-in" id="homeTask" placeholder="Новая задача на сегодня…" enterkeyhint="done" autocomplete="off" aria-label="Новая задача"><button class="btn primary" data-act="homeTask" aria-label="Добавить задачу">+</button></div>`;
   const sh=open.slice(0,LIM), nOver=sh.filter(t=>tOver(t,tk)).length;
@@ -3472,9 +3548,8 @@ function viewHome(){
   B.tasks=homeCard('tasks','Задачи на сегодня'+(open.length?` <span class="fsub num">${open.length}</span>`:''),add+tl,'Все');
   // привычки на сегодня — отметка одним касанием
   const due=secOn('habits')?S.habits.filter(x=>HS[x.id].sched(today)||HL[x.id].has(tk)):[];
-  if(due.length){ const dn=due.filter(x=>HL[x.id].has(tk)).length;
-    B.habits=homeCard('habits',`Привычки <span class="fsub num">${dn} из ${due.length}</span>`,`<div class="hpills">${due.map(x=>{ const on=HL[x.id].has(tk), v=x.type==='count'?HV[x.id].get(tk):null;
-      return `<button class="hpill ${on?'on':''}" data-act="hToggle" data-h="${x.id}" data-d="${tk}" aria-pressed="${on}"><i>${on?'✓':v!=null?fmtN(v):''}</i><span>${ico(x)}${esc(x.name)}</span></button>`; }).join('')}</div>`,'Все'); }
+  const habitsDone=due.filter(x=>HL[x.id].has(tk)).length;
+  if(due.length) B.habits=homeCard('habits',`Привычки <span class="fsub num">${habitsDone} из ${due.length}</span>`,homeHabits(due,today),'Все');
   // деньги в этом месяце
   const j=C.months.indexOf(C.curM);
   if(secOn('fin')) B.money=homeCard('fin','Деньги',!S.items.length
@@ -3497,7 +3572,23 @@ function viewHome(){
   if(secOn('fin')) freeList().filter(f=>f.d<=wk).forEach(f=>rows.push({k:f.d,html:`<button class="soonrow" style="--sec:var(--s-fin)" data-act="homeGo" data-v="invest"><span class="dot" style="--c:var(--sec)"></span><span class="m fname">${({mat:'Погашение',am:'Частичное погашение',offer:'Оферта',end:'Закрытие'})[f.kind]||'Возврат'}: ${esc(f.p.name)}</span><span class="w">${dayLabel(f.d)} · ${rub(f.amt)}</span></button>`}));
   rows.sort((a,b)=>a.k.localeCompare(b.k));
   if(pays.length||rows.length) B.soon=homeCard('pay','Скоро',`${pays.map(payRow).join('')}${rows.map(r=>r.html).join('')}`);
-  html+=homeOrder().filter(id=>homeOn(id)&&B[id]).map(id=>B[id]).join('');
+  const blocks=homeOrder().filter(id=>homeOn(id)&&B[id]);
+  if(secOn('goals'))for(const g of S.goals){
+    const l=goalStrategy(g);
+    if(l.question&&!l.decided&&l.date<=tk&&g.status!=='done'){
+      html+=`<section class="card"><b>${esc(g.name)} · пора выбрать путь</b><p>${esc(l.question)}</p>${planButton('decision','Принять решение',g.id)}</section>`;
+    }
+  }
+  let metrics='';
+  const cards=blocks.map(id=>B[id]).join('');
+  if(isAurora()){
+    const progress=(label,n,total)=>`<div>${label} <strong>${n}/${total}</strong><progress max="${total}" value="${n}" aria-label="${label}"></progress></div>`;
+    if(blocks.includes('tasks')&&doneN+open.length) metrics+=progress('Задачи',doneN,doneN+open.length);
+    if(blocks.includes('habits')) metrics+=progress('Привычки',habitsDone,due.length);
+    if(metrics) metrics=`<div class="day-progress">${metrics}</div>`;
+    html+='<div class="home-grid">'+cards+'</div>';
+  }else html+=cards;
+  html=`<div class="hello"><b>${hello}</b><span>${WDF[wd(today)]}, ${today.getDate()} ${MG[today.getMonth()]}</span>${metrics}</div>`+html;
   return html+`<div class="actions" style="justify-content:center;margin-top:0"><button class="more" data-act="homeSetup">Настроить главную</button></div>`;
 }
 // блоки главной: [id, название]; порядок и скрытые — в settings.home {order:[…], hidden:[…]}
@@ -3547,7 +3638,7 @@ function weekData(off){
   const T=TODAY(), tk=todayK(), mon=addDays(T,-wd(T)+7*off), sun=addDays(mon,6), a=dkey(mon), b=dkey(sun), end=b<tk?b:tk, inW=k=>k&&k>=a&&k<=b;
   const done=S.tasks.filter(t=>t.done&&inW(t.doneAt));
   // не сделано в срок: срок (или крайний срок) был на этой неделе, а к её концу (или к сегодня) задача не закрыта
-  const missed=S.tasks.filter(t=>{ const k=t.deadline||t.due; return k&&k>=a&&k<end&&(!t.done||(t.doneAt||'')>k); });
+  const missed=S.tasks.filter(t=>{ if(pausedTask(t)) return false; const k=t.deadline||t.due; return k&&k>=a&&k<end&&(!t.done||(t.doneAt||'')>k); });
   const added=S.tasks.filter(t=>inW(t.created)).length;
   // привычки: за неделю (у «пн, ср, пт» — сколько раз из плана)
   const idx=11+off, hab=off<-11?[]:S.habits.map(h=>{ const w=HS[h.id]&&HS[h.id].weeks[idx]; return w&&w.s?{h,s:w.s,c:w.c}:null; }).filter(Boolean);
@@ -3564,7 +3655,7 @@ function weekData(off){
   const over=m>=0?S.items.map(it=>({it,L:limitOf(it,dkey(sun).slice(0,7))})).filter(x=>x.L&&x.L.left<0):[];
   // следующая неделя
   const na=dkey(addDays(sun,1)), nb=dkey(addDays(sun,7)), inN=k=>k&&k>=na&&k<=nb;
-  const next={tasks:S.tasks.filter(t=>!t.done&&(inN(t.due)||inN(t.deadline))),pays:payOcc(na,nb).filter(o=>!o.paid),bds:S.gifts.map(g=>{ const d=parseD(g.date), f=addDays(sun,1); if(!d) return {g,n:null}; let n=bdIn(f.getFullYear(),d); if(n<f) n=bdIn(f.getFullYear()+1,d); return {g,n}; }).filter(x=>x.n&&inN(dkey(x.n)))};
+  const next={tasks:S.tasks.filter(t=>!pausedTask(t)&&!t.done&&(inN(t.due)||inN(t.deadline))),pays:payOcc(na,nb).filter(o=>!o.paid),bds:S.gifts.map(g=>{ const d=parseD(g.date), f=addDays(sun,1); if(!d) return {g,n:null}; let n=bdIn(f.getFullYear(),d); if(n<f) n=bdIn(f.getFullYear()+1,d); return {g,n}; }).filter(x=>x.n&&inN(dkey(x.n)))};
   return {off,mon,sun,a,b,cur:off===0,done,missed,added,hab,hs,hc,hpct:hs?hc/hs:null,wo,woMin,books,movies,paid,paidSum,fs,wl,kcal,fdays,goals,steps,m,over,next};
 }
 function weekLine(W){ const p=[]; if(W.done.length) p.push('сделано '+W.done.length); if(W.hpct!=null) p.push('привычки '+pct(W.hpct)); if(W.wo.length) p.push('тренировок '+W.wo.length); return p.length?p.join(' · '):'сколько сделано за неделю'; }
@@ -3609,7 +3700,7 @@ function viewWeek(off){
 /* Итог дня: вечером (с DAYC.from часов) на главной — что сделано, привычки, траты и что не успели; «На следующий день» — всё разом.
    «×» — скрыть до завтра (moyplan.dayseen.v1). Уведомление — по желанию (notif.day, время dayAt). */
 const DAY_SEEN='moyplan.dayseen.v1', DAYC={from:19};
-const dayLeft=tk=>S.tasks.filter(t=>!t.done&&t.due&&t.due<=tk&&!(t.deadline&&t.deadline>tk));
+const dayLeft=tk=>S.tasks.filter(t=>!pausedTask(t)&&!t.done&&t.due&&t.due<=tk&&!(t.deadline&&t.deadline>tk));
 function dayData(){
   const T=TODAY(), tk=todayK(), done=S.tasks.filter(t=>t.done&&t.doneAt===tk);
   const hd=S.habits.filter(h=>HS[h.id]&&HS[h.id].sched(T)), hOk=hd.filter(h=>HL[h.id].has(tk)).length;
@@ -3746,7 +3837,7 @@ const projHex=id=>{ try{ const v=getComputedStyle(document.documentElement).getP
 const sortT=(a,b)=>(isFocus(b)?1:0)-(isFocus(a)?1:0)||(+b.priority||0)-(+a.priority||0)||(a.due||a.deadline||'9999').localeCompare(b.due||b.deadline||'9999')||(a.time||'99:99').localeCompare(b.time||'99:99')||(inInbox(a)?0:1)-(inInbox(b)?0:1);
 function tBlock(title,list,hideProj,extra,drop){ return list.length||extra?`<section class="card"${drop!=null?` data-tdrop="${esc(drop)}"`:''}><div class="ghead">${title}<span class="sum fsub">${list.length||''}</span></div>${capList(list).map(t=>taskRow(t,hideProj)).join('')}${capMore(list)}${extra||''}</section>`:''; }
 function projSide(v){
-  const tk=todayK(), cnt=f=>S.tasks.filter(t=>!t.done&&f(t)).length;
+  const tk=todayK(), cnt=f=>S.tasks.filter(t=>!pausedTask(t)&&!t.done&&f(t)).length;
   const item=(val,label,count,cls,dot)=>`<button class="side-item ${cls||''} ${v===val?'on':''}" data-act="tView" data-v="${val}"${val==='inbox'?' data-tdrop=""':val.startsWith('p:')?` data-tdrop="${val.slice(2)}"`:''}>${dot?`<span class="dot" style="--c:var(${dot})"></span>`:''}<span class="fname">${esc(label)}</span>${count?`<span class="cnt">${count}</span>`:''}</button>`;
   return `<div class="side-h">Списки</div>${item('today','Сегодня',cnt(t=>tNow(t,tk)))}${item('cal','Календарь',0)}${item('all','Все задачи',cnt(()=>true))}${item('done','Готово',0)}
     <div class="side-h">Проекты <button class="side-add" data-act="projNew" aria-label="Новый проект">+</button></div>
@@ -3771,7 +3862,7 @@ function viewTasks(){
     <div style="min-width:0">${bar}${v==='cal'?tasksCal():qa+tasksBody(UI.sub.tasks)}</div></div>`;
 }
 function tasksBody(v){
-  const tk=todayK(), open=S.tasks.filter(t=>!t.done);
+  const tk=todayK(), open=S.tasks.filter(t=>!pausedTask(t)&&!t.done);
   if(v==='today'){
     // повторяющиеся задачи не показываем в нерабочие для них дни (у «по будням» — в выходные)
     const onDay=t=>repOk(TODAY(),t.repeat,t.repeatDays);
@@ -3818,7 +3909,7 @@ function taskOccs(fromK,toK){
   const out=[], tk=todayK();
   S.tasks.forEach(t=>{
     if(t.done){ if(t.doneAt&&t.doneAt>=fromK&&t.doneAt<=toK) out.push({t,k:t.doneAt,done:true}); return; }
-    const k0=t.deadline||t.due; if(!k0) return;
+    const k0=t.deadline||t.due; if(!k0||pausedTask(t)) return;
     if(k0>=fromK&&k0<=toK) out.push({t,k:k0,over:tOver(t,tk)});
     if(!t.due) return;
     if(t.repeat&&t.repeat!=='none'){ let g=nextDue(t.due,t.repeat,t.repeatDays), n=0;
@@ -4072,9 +4163,9 @@ function toggleTask(id){
 const AREAS=['Здоровье','Финансы','Карьера','Семья','Развитие','Отдых','Другое'];
 function goalProg(g){
   const tgt=numOr(g.target,0);
-  if(tgt>0){ const c=numOr(g.current,0); return {pct:Math.min(1,c/tgt),text:fmt(c)+' из '+fmt(tgt)+(g.unit?' '+esc(g.unit):'')}; }
+  if(tgt>0){ const c=linkedMoney(goalStrategy(g).source)??numOr(g.current,0); return {pct:Math.max(0,Math.min(1,c/tgt)),text:fmt(c)+' из '+fmt(tgt)+(g.unit?' '+esc(g.unit):'')}; }
   const st=S.goalSteps.filter(s=>s.goal===g.id); if(st.length){ const d=st.filter(s=>s.done).length; return {pct:d/st.length,text:d+' из '+st.length+' '+plural(st.length,'шага','шагов','шагов')}; }
-  const ts=S.tasks.filter(t=>t.goal===g.id); if(ts.length){ const d=ts.filter(t=>t.done).length; return {pct:d/ts.length,text:d+' из '+ts.length+' задач'}; }
+  const ts=S.tasks.filter(t=>t.goal===g.id&&!pausedTask(t)); if(ts.length){ const d=ts.filter(t=>t.done).length; return {pct:d/ts.length,text:d+' из '+ts.length+' задач'}; }
   return {pct:g.status==='done'?1:0,text:'добавьте шаги'};
 }
 const SMART=[['S','Конкретно','specific','Что именно я сделаю?'],['M','Измеримо','measure','Как пойму, что цель достигнута?'],['A','Достижимо','achievable','За счёт чего, какие ресурсы и время?'],['R','Значимо','why','Зачем это мне?'],['T','Срок','deadline','К какой дате?']];
@@ -4091,6 +4182,7 @@ function deadlineText(g){
 }
 function viewGoals(){
   if(UI.page&&UI.page.kind==='goal'){ const g=S.goals.find(x=>x.id===UI.page.id); if(g) return viewGoalPage(g); UI.page=null; }
+  if(UI.sub.goals==='horizon'||UI.sub.goals==='year') return strategyGoals();
   const tab=UI.sub.goals, list=S.goals.filter(g=>tab==='done'?g.status==='done':g.status!=='done');
   const fin=(C.goal.n&&tab!=='done')?`<section class="card"><button class="namebtn" data-act="goFinGoal"><div class="row-between"><span class="fname"><b>${esc(S.goal.name||'Финансовая цель')}</b> <span class="tag">Финансы</span></span><b class="num">${pct(C.goal.pct)}</b></div>
     <div class="thermo" style="height:8px;margin:7px 0 5px"><i style="width:${(C.goal.pct*100).toFixed(1)}%"></i></div><div class="fsub num">${rub(C.goal.saved)} из ${rub(C.goal.target)} · ведётся в «Финансах»</div></button></section>`:'';
@@ -4109,12 +4201,13 @@ function smartCard(g,i){
 }
 function viewGoalPage(g){
   const i=S.goals.indexOf(g), p=goalProg(g), steps=S.goalSteps.filter(s=>s.goal===g.id);
-  const tasks=S.tasks.filter(t=>t.goal===g.id).sort((a,b)=>(a.done-b.done)||(a.due||'9999').localeCompare(b.due||'9999'));
+  const tasks=S.tasks.filter(t=>t.goal===g.id&&!pausedTask(t)).sort((a,b)=>(a.done-b.done)||(a.due||'9999').localeCompare(b.due||'9999'));
   return `${pageBack('Цели')}<div class="detail-title"><h2>${ico(g)}${esc(g.name)}</h2><button class="btn small" data-act="edit" data-kind="goal" data-i="${i}">Изменить</button></div>
   <p class="hint" style="margin-top:-6px"><span class="tag">${esc(g.area||'')}</span> ${deadlineText(g)}</p>
+  ${goalLinks(g)}
   ${smartCard(g,i)}
   <section class="card" data-live="gprog"><div class="row-between"><h3>Прогресс</h3><b class="num">${pct(p.pct)}</b></div><div class="thermo big"><i class="${g.status==='done'?'done':''}" style="width:${(p.pct*100).toFixed(1)}%"></i></div><div class="hint" style="margin:0">${p.text}</div></section>
-  ${numOr(g.target,0)>0?`<section class="card"><div class="row-between"><span>Сейчас${g.unit?', '+esc(g.unit):''}</span><div class="finput"><input class="num" data-path="goals.${i}.current" data-type="n" inputmode="decimal" value="${esc(g.current??'')}" enterkeyhint="done" aria-label="Текущее значение"></div></div></section>`:''}
+  ${numOr(g.target,0)>0&&!goalStrategy(g).source?`<section class="card"><div class="row-between"><span>Сейчас${g.unit?', '+esc(g.unit):''}</span><div class="finput"><input class="num" data-path="goals.${i}.current" data-type="n" inputmode="decimal" value="${esc(g.current??'')}" enterkeyhint="done" aria-label="Текущее значение"></div></div></section>`:''}
   <section class="card"><h3>Шаги${QH}</h3><p class="hint qtip" hidden>Разбейте цель на конкретные шаги.</p>
     ${steps.map(s=>`<div class="trow ${s.done?'done':''}"><button class="tcheck" data-act="stepToggle" data-id="${s.id}" aria-pressed="${!!s.done}" aria-label="Шаг: ${esc(s.name)}">${s.done?'✓':''}</button><div class="tmain"><div class="fname">${esc(s.name)}</div></div><button class="xbtn" data-act="stepDel" data-id="${s.id}" aria-label="Удалить шаг">×</button></div>`).join('')}
     <div class="qa-row" style="margin-top:8px"><input class="inline-in" id="stepTitle" placeholder="Новый шаг…" enterkeyhint="done" autocomplete="off" aria-label="Новый шаг"><button class="btn" data-act="stepAdd" data-id="${g.id}">Добавить</button></div></section>
@@ -4872,12 +4965,18 @@ function payOcc(fromK,toK){ const r=[]; S.payments.forEach(p=>payDates(p,fromK,t
 function payDue(){ const tk=TODAY(); return payOcc(dkey(addDays(tk,-62)),dkey(addDays(tk,7))).filter(o=>!o.paid&&o.due>=(o.p.created||'')&&daysTo(o.due)<=numOr(o.p.remind,3)); }
 function payNext(p){ const t=TODAY(), l=payDates(p,dkey(addDays(t,-62)),dkey(addDays(t,400)));
   return l.find(d=>d>=(p.created||'')&&!payPaid(p,d))||l.find(d=>d>=todayK())||null; }
-const payAmt=o=>numOr(o.paid?o.paid.amount:o.p.amount,0);
+function scheduledAmount(st,item,m,normal){
+  if(!item)return normal;
+  const s=st.strategy?.find(r=>r.kind==='asset'&&r.body?.schedule?.item===item)?.body.schedule;
+  if(!s||m<mIdx(s.start)||m>mIdx(s.end))return normal;
+  return m===mIdx(s.end)?s.last:s.regular;
+}
+const payAmt=o=>o.paid?numOr(o.paid.amount,0):scheduledAmount(S,o.p.item,mIdx(o.due),numOr(o.p.amount,0));
 // остаток по платежу с датой окончания: все неоплаченные даты с fromK до конца срока (бессрочным — null)
 function payLeft(p,fromK){
   if(!p.until||p.repeat==='once') return null;
   const l=payDates(p,fromK,p.until).filter(d=>!payPaid(p,d));
-  return l.length?{n:l.length,sum:l.length*numOr(p.amount,0),last:l[l.length-1]}:null;
+  return l.length?{n:l.length,sum:l.reduce((n,due)=>n+payAmt({p,due}),0),last:l[l.length-1]}:null;
 }
 const payLeftText=(p,fromK)=>{ const r=payLeft(p,fromK); return r?'осталось '+rub(r.sum)+' · '+r.n+' '+plural(r.n,'платёж','платежа','платежей'):''; };
 const repText=p=>(PREPEAT.find(x=>x[0]===p.repeat)||PREPEAT[0])[1].toLowerCase();
@@ -4889,10 +4988,12 @@ function payMark(id,due){
   const p=S.payments.find(x=>x.id===id); if(!p) return;
   const i=S.payLog.findIndex(l=>l.pay===id&&l.due===due);
   if(i>=0){ const l=S.payLog[i]; S.payLog.splice(i,1); if(l.fact) factRemove(p.item,due.slice(0,7),l.amount); toast('Отметка об оплате снята'); }
-  else { const amt=numOr(p.amount,0), it=p.item&&S.items.find(x=>x.id===p.item), l={id:uid(),pay:id,due,paidAt:todayK(),amount:amt,fact:false};
+  else { const amt=payAmt({p,due}), it=p.item&&S.items.find(x=>x.id===p.item), l={id:uid(),pay:id,due,paidAt:todayK(),amount:amt,fact:false};
     if(it&&p.toFact&&amt){ factAdd(it.id,due.slice(0,7),amt); l.fact=true; }
     S.payLog.push(l); toast('Оплачено: '+p.name+(l.fact?' · записано в факт «'+it.name+'»':'')); }
-  persist('payLog','facts'); render();
+  const debt=p.item&&planRows('asset').find(x=>x.body.schedule?.item===p.item)?.body;
+  if(debt&&due>=debt.schedule.start&&due<=debt.schedule.end)debt.amount=Math.max(0,debt.amount+(i>=0?1:-1)*payAmt({p,due}));
+  persist('payLog','facts',...(updateCarLoan(id)||debt?['strategy']:[])); render();
 }
 function payRow(o){
   const over=!o.paid&&o.due<todayK()&&o.due>=(o.p.created||''), it=o.p.item&&S.items.find(x=>x.id===o.p.item);
@@ -5564,6 +5665,17 @@ async function rcConnect(){
 }
 /* оформление на этом устройстве: акцентный цвет и «разделы одним цветом» */
 const LOOK_KEY='moyplan.look.v1';
+const isAurora=()=>document.documentElement.dataset.design==='aurora';
+const themeKey=()=>isAurora()?'moyplan.aurora.theme':'moyplan.theme';
+function applyDesign(design){
+  const root=document.documentElement;
+  root.dataset.design=design==='classic'?'classic':'aurora';
+  let theme=isAurora()?'dark':'';
+  try{ theme=localStorage.getItem(themeKey())??theme; }catch(e){}
+  if(theme) root.dataset.theme=theme;
+  else delete root.dataset.theme;
+  designMeta();
+}
 const ACCENTS=[['blue','Синий','#2a78d6','#4a92ea'],['green','Зелёный','#159a6b','#2fc28c'],['violet','Фиолетовый','#6250d6','#9085e9'],['orange','Оранжевый','#d9622b','#f08250'],
   ['pink','Розовый','#d9558c','#ec7aa8'],['teal','Бирюзовый','#0d93a3','#2ab7c7'],['red','Красный','#c8413b','#ef6b63'],['graphite','Графит','#4b4a46','#b8b7b0']];
 const SEC_IDS=['home','tasks','dash','fin','habits','goals','notes','more','pay','bdays','train','books','movies','food','week','trash'];
@@ -5602,15 +5714,20 @@ function openSettings(){
   openSheet(`<div class="shead"><h2>Настройки</h2><button class="icon-btn sx" data-act="sheetClose" aria-label="Закрыть">✕</button></div>
     <button class="srow" data-act="bodyOpen"><span class="srow-ic" aria-hidden="true">${icon('user')}</span><span><b>Мои данные</b><small>${N?`${N.sex==='m'?'муж.':'жен.'}, ${N.age} ${plural(N.age,'год','года','лет')}, ${N.h} см, ${fmt1(N.kg)} кг — норма питания и воды`:'Пол, возраст, рост, вес — для нормы питания и воды'}</small></span><span class="chev">›</span></button>
     <div class="form">
+    ${g('🎨 Оформление',`<div class="field"><label>Дизайн на этом устройстве</label><div class="seg">
+      ${[['aurora','Сияние'],['classic','Классический']].map(([v,l])=>`<button class="${document.documentElement.dataset.design===v?'on':''}" aria-pressed="${document.documentElement.dataset.design===v}" data-act="design" data-v="${v}">${l}</button>`).join('')}
+      </div></div><div class="field"><label>Тема</label><div class="seg">${[['','Как в системе'],['light','Светлая'],['dark','Тёмная']].map(([v,l])=>`<button class="${(document.documentElement.dataset.theme||'')===v?'on':''}" data-act="theme" data-v="${v}">${l}</button>`).join('')}</div></div>${lookBox()}`)}
     ${g('☁️ Данные и вход',storageBox())}
     ${g('📅 Google Календарь',gcalBox())}
     ${g('🔗 Подключения',integBox())}
-    ${g('🎨 Оформление',`<div class="field"><label>Тема</label><div class="seg">${[['','Как в системе'],['light','Светлая'],['dark','Тёмная']].map(([v,l])=>`<button class="${(document.documentElement.dataset.theme||'')===v?'on':''}" data-act="theme" data-v="${v}">${l}</button>`).join('')}</div></div>${lookBox()}`)}
     ${g('🧩 Разделы',secBox())}
     ${g('🔔 Уведомления',nativeBox())}
     ${g('🔒 Защита',nativeLock())}
-    ${g('💾 Резервная копия',`<div class="field"><textarea id="jsonBox" spellcheck="false" placeholder="Нажмите «Выгрузить» или вставьте сюда копию и нажмите «Загрузить»" aria-label="Резервная копия (JSON)"></textarea></div>
+    ${g('💾 Резервная копия',`<div class="actions">${planButton('loadPlan','Добавить план из файла')}</div>
+    <p class="hint">Файл плана добавляет записи после проверки. Для восстановления всей базы вставьте полную копию.</p>
+    <div class="field"><textarea id="jsonBox" spellcheck="false" placeholder="Вставьте JSON плана или резервной копии" aria-label="Резервная копия или план (JSON)"></textarea></div>
     <div class="actions" style="margin-top:0"><button class="btn small" data-act="export">Выгрузить</button><button class="btn small" data-act="copy">Скопировать</button><button class="btn small" data-act="import">Загрузить</button></div>`)}
+    ${g('История Версии плана',planButton('history','Копии и восстановление')+`<p class="hint">${backupProblem||'До 30 версий на устройстве'}</p>`)}
     ${g('🗂 Сервис',`<button class="srow" data-act="moreOpen" data-v="week"><span class="srow-ic" aria-hidden="true">${icon('week')}</span><span><b>Итоги недели</b><small>${esc(weekLine(weekData(0)).replace(/<[^>]+>/g,''))}</small></span></button>
       <button class="srow" data-act="moreOpen" data-v="trash"><span class="srow-ic" aria-hidden="true">${icon('trash')}</span><span><b>Корзина</b><small>${S.trash.length?S.trash.length+' '+plural(S.trash.length,'запись','записи','записей')+' · хранятся 30 дней':'пусто'}</small></span></button>`)}
     ${g('📱 Приложение',nativeApp())}
@@ -6169,6 +6286,7 @@ document.addEventListener('click',e=>{
   const a=b.dataset.act; NAV=NAV_ACTS.has(a); if(NAV) setTimeout(()=>{ NAV=false; },0);
   const go=()=>{ render(); window.scrollTo(0,0); };
   if(INTEG_ACTS[a]){ INTEG_ACTS[a](b); return; }
+  if(a==='strategy'){ strategyAction(b.dataset); return; }
   if(DASH_ACTS[a]){ DASH_ACTS[a](b); return; }
   if(a==='section'){ dropEmptyNote(); const sid=GROUPS[b.dataset.id]?grpPick(b.dataset.id):b.dataset.id; if(sid===UI.section) UI.noteFolder=null; UI.section=sid; UI.detail=null; UI.habit=null; UI.page=null; saveUI(); go(); }
   else if(a==='tab'){ dropEmptyNote(); const id=b.dataset.id; if(UI.section==='fin'||UI.section==='pay'){ if(id==='pay') UI.section='pay'; else { UI.section='fin'; UI.tab=id; } } else UI.sub[UI.section]=id; UI.detail=null; UI.page=null; saveUI(); go(); }
@@ -6288,7 +6406,7 @@ document.addEventListener('click',e=>{
   else if(a==='listAll'){ UI.listAll=true; render(); }
   else if(a==='sumFold'){ const l=Array.isArray(S.settings.sumFold)?S.settings.sumFold.slice():[], id=b.dataset.id, i=l.indexOf(id);
     if(i<0) l.push(id); else l.splice(i,1); S.settings.sumFold=l; persist('settings'); render(); }
-  else if(a==='tabMore') openSheet(`<h2>Ещё в финансах</h2><div class="menu-list">${FIN_TABS.filter(x=>FIN_MORE.includes(x[0])).map(([id,t])=>`<button class="srow" data-act="tabGo" data-id="${id}"><span class="srow-ic">${icon(id==='items'?'list':'target')}</span><span><b>${t}</b><small>${id==='items'?'доходы и расходы плана':'на что копим'}</small></span></button>`).join('')}</div>`);
+  else if(a==='tabMore') openSheet(`<h2>Ещё в финансах</h2><div class="menu-list">${FIN_TABS.filter(x=>FIN_MORE.includes(x[0])).map(([id,t])=>`<button class="srow" data-act="tabGo" data-id="${id}"><span class="srow-ic">${icon(id==='items'?'list':'target')}</span><span><b>${t}</b><small>${({items:'Доходы и расходы плана',goal:'Отдельная цель накоплений',balance:'Бюджет на весь период',funds:'Распределение денег и резервы',invest:'Портфель и вклады'})[id]}</small></span></button>`).join('')}</div>`);
   else if(a==='tabGo'){ closeSheet(); dropEmptyNote(); UI.section='fin'; UI.tab=b.dataset.id; UI.detail=null; UI.page=null; saveUI(); go(); }
   else if(a==='homeSetup') openHomeSetup();
   else if(a==='homeBlk') homeSet(h=>{ const id=b.dataset.id; h.hidden=b.checked?h.hidden.filter(x=>x!==id):h.hidden.concat(id); });
@@ -6510,9 +6628,10 @@ document.addEventListener('click',e=>{
   else if(a==='wDel'){ const i=S.workouts.findIndex(x=>x.id===b.dataset.id); if(i<0||!confirm('Удалить тренировку из истории?')) return; if(/^hc-/.test(b.dataset.id)){ const c=hcCfg(); c.del=(c.del||[]).concat(b.dataset.id).slice(-300); lsSet(HC_KEY,c); } const w=S.workouts[i]; trashed(['workouts'],(w.name||'Тренировка')+', '+dRu(w.date),'Тренировка',()=>S.workouts.splice(i,1)); persist('workouts'); UI.page=null; go(); }
   else if(a==='export'){ document.getElementById('jsonBox').value=JSON.stringify(S,null,1); }
   else if(a==='copy'){ const t=document.getElementById('jsonBox'); if(!t.value) t.value=JSON.stringify(S,null,1); t.select(); try{ navigator.clipboard.writeText(t.value).then(()=>toast('Скопировано'),()=>{ document.execCommand('copy'); toast('Скопировано'); }); }catch(err){ document.execCommand('copy'); toast('Скопировано'); } }
-  else if(a==='import'){ let d; try{ d=JSON.parse(document.getElementById('jsonBox').value); }catch(err){ toast('Это не JSON'); return; }
-    if(!d||!Array.isArray(d.items)){ toast('В копии нет списка статей'); return; }
-    if(!confirm('Заменить все текущие данные копией?')) return; S=normalize(d)[0]; closeSheet(); persist(); render(); toast('Загружено'); }
+  else if(a==='import'){ let d; try{ d=readPlanJSON(document.getElementById('jsonBox').value); }catch(err){ toast('Проверьте текст JSON'); return; }
+    if(d?.format==='moyplan-scenarios-1'){importPlan(d);return;}
+    if(!d||!Array.isArray(d.items)){ toast('Нужен JSON плана или полная резервная копия'); return; }
+    replacePlan(d); }
   else if(a==='rcConnect'){ rcConnect(); }
   else if(a==='gsLogin'){ gsLogin(); }
   else if(a==='welcomeLogin'){ gsLogin(); }
@@ -6530,7 +6649,14 @@ document.addEventListener('click',e=>{
   else if(a==='reset'){ if(!confirm('Вернуть финансы к данным из Excel? Всё, что вводили здесь, пропадёт. Привычки останутся.')) return;
     const keep={}; for(const k of ['habits','habitLog','tasks','goals','goalSteps','books','movies','noteFolders','recipes','pantry','notes','foodLog','waterLog','weightLog','exercises','routines','workouts','trainActive','projects','payments','payLog','trash']) keep[k]=S[k];
     S=Object.assign(normalize(DEFAULT_DATA)[0],keep); closeSheet(); persist(); render(); toast('Данные из Excel восстановлены'); }
-  else if(a==='theme'){ const v=b.dataset.v; if(v) document.documentElement.dataset.theme=v; else delete document.documentElement.dataset.theme; try{ localStorage.setItem('moyplan.theme',v); }catch(err){} designMeta(); openSettings(); }
+  else if(a==='design'){
+    applyDesign(b.dataset.v);
+    try{ localStorage.setItem('moyplan.design',b.dataset.v); }catch(err){ toast('Дизайн изменён до перезагрузки'); }
+    render();
+    openSettings();
+    document.querySelector('#sheet [data-act="design"].on').scrollIntoView({block:'nearest'});
+  }
+  else if(a==='theme'){ const v=b.dataset.v; if(v) document.documentElement.dataset.theme=v; else delete document.documentElement.dataset.theme; try{ localStorage.setItem(themeKey(),v); }catch(err){} designMeta(); openSettings(); }
 });
 /* ======== Подключения: поиск книг и фильмов, Health Connect (часы), Т-Инвестиции ======== */
 const lsGet=(k,d)=>{ try{ const v=JSON.parse(localStorage.getItem(k)||'null'); return v&&typeof v==='object'?v:d; }catch(e){ return d; } };
@@ -7082,8 +7208,1013 @@ const INTEG_ACTS={
 };
 document.addEventListener('change',e=>{ const el=e.target; if(!el||!el.dataset||!el.dataset.hccfg) return; const c=hcCfg(); c[el.dataset.hccfg]=el.checked; lsSet(HC_KEY,c); });
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden&&S) setTimeout(()=>hcSync(false),1500); });
-try{ const t=localStorage.getItem('moyplan.theme'); if(t) document.documentElement.dataset.theme=t; }catch(e){}
-designMeta();
+/* Долгосрочные планы. Одна запись на сценарий, цель или актив. */
+const planRows=kind=>(S.strategy||[]).filter(r=>r.kind===kind);
+const planRow=id=>S.strategy?.find(r=>r.id===id);
+function putPlan(kind,body,id=uid()){
+  const row=planRow(id);
+  if(row) row.body=body;
+  else S.strategy.push({id,kind,body});
+  return id;
+}
+function planButton(op,text,id='',style=''){
+  return `<button type="button" class="btn small ${style}" data-act="strategy" data-op="${op}" data-id="${esc(id)}">${esc(text)}</button>`;
+}
+function planField(key,title,value='',type='text',attrs=''){
+  const props=type==='number'?'step="any" inputmode="decimal"':'';
+  return `<div class="field"><label>${title}<input name="${key}" type="${type}" value="${esc(value??'')}" ${props} ${attrs}></label></div>`;
+}
+function planSelect(key,title,value,choices){
+  return `<div class="field"><label>${title}<select name="${key}">${choices.map(([id,label])=>`<option value="${esc(id)}" ${value===id?'selected':''}>${esc(label)}</option>`).join('')}</select></label></div>`;
+}
+function planForm(title,fields,save,extra=''){
+  openSheet(`<h2>${esc(title)}</h2><form id="planForm" class="form">${fields}
+    <div class="actions stick">${extra}<span class="sp"></span><button type="button" class="btn" data-act="sheetClose">Отмена</button><button class="btn primary" type="submit">Сохранить</button></div></form>`);
+  const form=document.getElementById('planForm');
+  form.onsubmit=e=>{
+    e.preventDefault();
+    const values={};
+    for(const input of form.elements){
+      if(!input.name) continue;
+      if(input.required&&!input.value.trim()){input.focus();return;}
+      values[input.name]=input.type==='number'?Number(input.value):input.value.trim();
+    }
+    const error=save(values,form);
+    if(error){toast(error);return;}
+    closeSheet();
+    render();
+  };
+  return form;
+}
+function planRemove(id){return id?planButton('remove','Удалить',id,'danger'):'';}
+function planBar(value){
+  return `<div class="thermo"><i style="width:${Math.max(0,Math.min(100,value*100))}%"></i></div>`;
+}
+function goalStrategy(g){return planRow('goal-'+g.id)?.body||{};}
+function goalYear(g){return goalStrategy(g).year||Number(g.deadline?.slice(0,4));}
+function goalSummary(g){
+  const p=goalProg(g), link=goalStrategy(g);
+  const next=S.tasks.find(t=>t.goal===g.id&&!t.done&&!pausedTask(t));
+  return `<button class="list-row" data-act="goalOpen" data-id="${esc(g.id)}"><div class="m"><b>${ico(g)}${esc(g.name)}</b>
+    <div class="fsub">${g.status==='done'?'Достигнута':p.text}</div>${planBar(g.status==='done'?1:p.pct)}
+    ${next?`<div class="fsub">Дальше · ${esc(next.name)}</div>`:''}
+    ${link.question?`<div class="fsub">Развилка · ${esc(link['path'+link.active])} · ${dRu(link.date)}</div>`:''}</div>${CHEV}</button>`;
+}
+function strategyGoals(){
+  const year=UI.planYear||TODAY().getFullYear()+1;
+  if(UI.sub.goals==='year'){
+    const goals=S.goals.filter(g=>goalYear(g)===year).sort((a,b)=>(a.deadline||'9999').localeCompare(b.deadline||'9999'));
+    return `<section class="card"><div class="row-between">${planButton('prevYear','←')}<h3>${year} год</h3>${planButton('nextYear','→')}</div>
+      <div class="actions">${planButton('annual','+ Цель','','primary')}${planButton('assign','Из активных')}</div>
+      ${goals.length?`<div class="fsub">Достигнуто ${goals.filter(g=>g.status==='done').length} из ${goals.length}</div>`:''}
+      ${goals.map(goalSummary).join('')||'<p class="hint">Добавьте цель или выберите шаг из «Горизонта».</p>'}</section>`;
+  }
+  return `<section class="card"><div class="row-between"><h3>Горизонт</h3>${planButton('dream','+ Мечта','','primary')}</div>
+    <p class="hint">Каким вы видите своё будущее? У мечты может быть несколько целей на разные годы.</p></section>`+
+    planRows('dream').map(({id,body:d})=>`<section class="card dream-card" style="--dream:var(--s-${['goals','fin','tasks','notes'].includes(d.color)?d.color:'goals'})">
+      ${d.cover?.startsWith('data:image/jpeg;base64,')?`<img class="dream-image" alt="" src="${esc(d.cover)}">`:''}
+      <div class="row-between"><h3>${esc(d.name)}</h3>${planButton('dream','Изменить',id)}</div><p class="plan-text">${esc(d.note)}</p>
+      ${S.goals.filter(g=>goalStrategy(g).dream===id).map(g=>`<div class="fsub">${goalYear(g)||'Без срока'}</div>`+goalSummary(g)).join('')}
+      <div class="actions">${planButton('annual','+ Шаг на год',id)}${planButton('assign','Связать цель',id)}</div></section>`).join('');
+}
+function editDream(id){
+  const d=planRow(id)?.body||{};
+  let cover=d.cover||'';
+  const form=planForm('Горизонт',planField('name','Мечта',d.name,'text','required maxlength="120"')+
+    '<div class="field"><label>Своя обложка<input type="file" id="dreamFile" accept="image/*"></label><button class="btn small" type="button" id="clearCover">Убрать фото</button></div>'+
+    `<div class="field"><label>Описание, места и ориентиры<textarea name="note" maxlength="3000">${esc(d.note||'')}</textarea></label></div>`+
+    planSelect('color','Цвет',d.color,[['goals','Сиреневый'],['fin','Мятный'],['tasks','Голубой'],['notes','Янтарный']]),v=>{
+      putPlan('dream',{...v,cover},id||uid());persist('strategy');
+    },planRemove(id));
+  const file=form.querySelector('#dreamFile'), clear=form.querySelector('#clearCover');
+  clear.hidden=!cover;
+  clear.onclick=()=>{cover='';file.value='';clear.hidden=true;};
+  file.onchange=async()=>{
+    if(!file.files.length)return;
+    const submit=form.querySelector('[type=submit]');
+    submit.disabled=file.disabled=clear.disabled=true;
+    try{
+      const image=await createImageBitmap(file.files[0]);
+      const canvas=document.createElement('canvas');
+      const scale=Math.min(1,640/image.width,400/image.height);
+      canvas.width=Math.max(1,Math.round(image.width*scale));
+      canvas.height=Math.max(1,Math.round(image.height*scale));
+      canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);
+      image.close();
+      let quality=.82, url;
+      do{url=canvas.toDataURL('image/jpeg',quality);quality-=.1;}while(url.length>40000&&quality>.1);
+      if(url.length>40000)throw Error();
+      cover=url;clear.hidden=false;
+    }catch(e){file.value='';toast('Не удалось подготовить фото. Выберите другое изображение.');}
+    finally{submit.disabled=file.disabled=clear.disabled=false;}
+  };
+}
+function editGoalPlan(g,dream){
+  const link=g?goalStrategy(g):{};
+  const empty=['','Без связи'];
+  const rows=kind=>planRows(kind).map(r=>[r.id,r.body.name]);
+  const funds=(C.funds||[]).map(x=>['fund:'+x.f.id,'Фонд · '+x.f.name]);
+  const accounts=planRows('asset').filter(r=>!['debt','credit'].includes(r.body.type)).map(r=>['asset:'+r.id,r.body.name]);
+  const fields=(g?'':planField('name','Результат',undefined,'text','required maxlength="140"')+planField('target','Целевое значение',0,'number','min="0"')+planField('unit','Единица измерения','₽'))+
+    planField('year','План на год',(g&&goalYear(g))||UI.planYear||TODAY().getFullYear()+1,'number','required min="2000" max="2200"')+
+    planSelect('dream','Горизонт',dream||link.dream,[empty,...rows('dream')])+
+    planSelect('habit','Привычка',link.habit,[empty,...S.habits.map(h=>[h.id,h.name])])+
+    planSelect('source','Прогресс в ₽',link.source,[['','Ручной ввод'],['carGoal','Цель из финансов'],['portfolio','Портфель'],['liquid','Ликвидный резерв'],['net','Чистый капитал'],...funds,...accounts])+
+    planSelect('scenario','Финансовый сценарий',link.scenario,[empty,...rows('forecast')])+
+    `<details ${link.question?'open':''}><summary>Развилка и дата решения</summary>
+      ${planField('question','При каком условии меняем путь?',link.question)}
+      ${planField('date','Дата решения',link.date,'date')}
+      ${planField('path0','Основной путь',link.path0)}${planField('path1','Запасной путь',link.path1)}
+      <p class="hint">Для каждого пути можно добавить задачи. Общие задачи доступны при любом выборе.</p></details>`;
+  planForm(g?'Связи и план':'Цель на год',fields,v=>{
+    if(!Number.isInteger(v.year)) return 'Введите целый год';
+    if([v.question,v.date,v.path0,v.path1].some(Boolean)&&!(v.question&&v.date&&v.path0&&v.path1)) return 'Укажите вопрос, дату и оба пути';
+    if(link.question&&!v.question) return 'Для существующей развилки сохраните оба пути';
+    if(v.source&&(!((g?g.target:v.target)>0)||!['₽','руб','руб.','рублей'].includes(g?g.unit:v.unit)))return 'Для связи с деньгами укажите цель в ₽ и сумму больше нуля';
+    const {name,target,unit,...plan}=v;
+    if(!g){
+      g={...FORMS.goal.blank(),name,target,unit,deadline:v.year+'-12-31'};
+      S.goals.push(g);
+    }
+    UI.planYear=v.year;
+    if(link.question!==plan.question||link.date!==plan.date)plan.decided=false;
+    putPlan('link',{active:0,branches:[[],[]],history:[],...link,...plan},'goal-'+g.id);
+    UI.page={kind:'goal',id:g.id};
+    persist('strategy','goals');
+  });
+}
+function pausedTask(t){
+  if(!t.goal||t.done)return false;
+  const link=planRow('goal-'+t.goal)?.body;
+  return !!link?.branches?.[1-link.active]?.includes(t.id);
+}
+function goalLinks(g){
+  const l=goalStrategy(g), d=planRow(l.dream), h=S.habits.find(h=>h.id===l.habit), f=planRow(l.scenario);
+  return `<section class="card"><div class="row-between"><h3>${goalYear(g)||'План'}</h3>${planButton('links','Связи и развилка',g.id)}</div>
+    ${d?`<p class="hint">Горизонт · ${esc(d.body.name)}</p>`:''}
+    ${h?`<button class="list-row" data-act="section" data-id="habits">${ico(h)}${esc(h.name)} · ${HL[h.id].has(todayK())?'выполнено':'к привычкам'} ›</button>`:''}
+    ${l.source?`<div class="hint">Из финансов · ${linkedMoney(l.source)==null?'Источник недоступен':rub(linkedMoney(l.source))}</div>`:''}
+    ${f?planButton('scenario','Расчёт · '+f.body.name,f.id):''}
+    ${!l.question?'':`<p><b>${esc(l.question)}</b></p><p class="fsub">Дата решения · ${dRu(l.date)}</p>
+      ${[0,1].map(i=>`<div class="plan-path ${i===l.active?'chosen':''}"><b>${esc(l['path'+i])}</b>
+        <div class="fsub">${i===l.active?'Активный путь':'Запасной путь'}</div>
+        ${S.tasks.filter(t=>t.goal===g.id&&l.branches[i].includes(t.id)).map(t=>`<div class="fsub">${t.done?'✓':'•'} ${esc(t.name)}</div>`).join('')}
+        <div class="actions">${planButton('branch'+i,'+ Задача',g.id)}${planButton('switch'+i,i===l.active?'Продолжить':'Выбрать',g.id)}</div></div>`).join('')}
+      ${planButton('postpone','Перенести решение',g.id)}
+      ${l.history.length?`<details><summary>История решений</summary>${l.history.map(text=>`<p class="hint">${esc(text)}</p>`).join('')}</details>`:''}`}
+    </section>`;
+}
+function choosePath(g,index){
+  const link=goalStrategy(g);
+  link.active=index;
+  link.history.push(dRu(todayK())+' · '+link['path'+index]);
+  link.decided=true;
+  persist('strategy');render();
+}
+function addBranchTask(g,index){
+  planForm('Задача по пути',planField('name','Задача','','text','required')+planField('due','Когда',todayK(),'date'),v=>{
+    const t=newTask(v.name,g.id,'');
+    t.due=v.due;
+    S.tasks.push(t);goalStrategy(g).branches[index].push(t.id);
+    persist('strategy','tasks');
+  });
+}
+
+/* Счета и оценка имущества. Остатки фондов — распределение тех же денег. */
+const assetKinds=[['account','Текущий счёт / наличные'],['cash','Деньги в резерве'],['property','Недвижимость'],['car','Транспорт'],['other','Прочие активы'],['debt','Долг'],['credit','Кредитная карта / рассрочка']];
+// Текущая стоимость и будущие поступления считаются независимо.
+function portfolioBreakdown(){
+  const buckets={iis:0,pds:0,equity:0,bonds:0,other:0};
+  for(const group of C.groups){
+    const label=group.g.name||'';
+    const kind=group.g.kind;
+    let key='other';
+    if(kind==='ПДС'||/ПДС/i.test(label))key='pds';
+    else if(/ИИС/i.test(label))key='iis';
+    else if(kind==='Акции')key='equity';
+    else if(kind==='Облигации')key='bonds';
+    buckets[key]+=group.value;
+  }
+  return buckets;
+}
+const portfolioLabels={iis:'ИИС · весь счёт',pds:'ПДС',equity:'Акции вне ИИС',bonds:'Облигации вне ИИС',other:'Остальное'};
+function cashCalendar(c){
+  const cards=planRows('asset').filter(r=>r.body.type==='credit');
+  const planned=planRows('cashEvent');
+  const events=planned.map(({id,body:e})=>({...e,id}));
+  for(const {id,body:r} of cards){
+    if(r.grace)events.push({id,name:r.name,date:r.due,amount:-r.grace,type:'card'});
+  }
+  // В один день списания идут первыми. Отдельно показываем, если деньги поступят позднее в тот же день.
+  events.sort((a,b)=>a.date.localeCompare(b.date)||a.amount-b.amount);
+  let base=c.available,expected=base,firstShort='';
+  const today=todayK();
+  const rows=events.map(e=>{
+    const late=e.date<today;
+    if(!late||e.amount<0){
+      if(e.type!=='maybe'||e.amount<0)base+=e.amount;
+      expected+=e.amount;
+    }
+    if(base<0&&!firstShort)firstShort=e.date;
+    return {...e,base,expected,late};
+  });
+  return {rows,firstShort,grace:cards.reduce((sum,r)=>sum+r.body.grace,0)};
+}
+function cashPanel(c){
+  const {rows,firstShort,grace}=cashCalendar(c);
+  const amounts=portfolioBreakdown();
+  const due=rows.filter(e=>e.type==='card').pop()?.date;
+  const last=rows.filter(e=>e.date<=due).pop();
+  return `<section class="card"><div class="row-between"><h3>До погашения кредитки</h3>${planButton('credit','+ Карта')}</div>
+    <div class="kpis">${kpi('Счета и наличные',c.available,'без резерва и бумаг')}${kpi('За вычетом платежей по картам и рассрочкам',c.available-grace,'только внесённые суммы к погашению')}</div>
+    ${last?`<div class="hero-l">После платежей на ${dRu(due)}</div><div class="hero-n num ${last.base<0?'neg':'pos'}">${rub(last.base)}</div>
+    <p class="hint">${last.expected!==last.base?'С возможными поступлениями '+rub(last.expected)+'. ':''}Только операции из списка ниже. Бытовые траты и платежи из других разделов автоматически не вычитаются.</p>`:''}
+    ${firstShort?`<p class="neg">Первый дефицит без ожидаемых поступлений · ${dRu(firstShort)}</p>`:''}
+    ${rows.map(e=>`<button class="list-row" data-act="strategy" data-op="${e.type==='card'?'asset':'cashEvent'}" data-id="${esc(e.id)}">
+      <div class="m"><div class="fsub">${dRu(e.date)}${e.late?' · сверьте с выпиской':''}</div><b>${esc(e.name)}</b>
+      <div class="fsub">${e.late&&e.amount>0?'Прошедшее поступление исключено':e.type==='maybe'?'Возможно · ':''} ${rub(e.amount)}</div>
+      <div class="fsub">Остаток <b class="${e.base<0?'neg':'pos'}">${rub(e.base)}</b>${e.expected!==e.base?' · с ожидаемыми '+rub(e.expected):''}</div></div>${CHEV}</button>`).join('')}
+    <div class="actions">${planButton('cashEvent','+ Поступление или расход')}</div>
+    <p class="hint">Внесите зарплату, вывод с ИИС и обязательные траты до платежа вручную. В один день сначала идут списания. После операции обновите остатки и удалите исполненное событие. Прошедшие расходы учитываются до сверки.</p>
+  </section>
+  <section class="card"><h3>Где лежат инвестиции</h3>
+    ${Object.entries(amounts).map(([key,v])=>`<div class="ro"><span>${portfolioLabels[key]}</span><b>${rub(v)}</b></div>`).join('')}
+    <p class="hint">Группы с «ИИС» в названии показаны целиком. При выводе уменьшите позицию в портфеле и обновите счёт. Сумму вывода не добавляйте в доход повторно.</p></section>`;
+}
+function editCashEvent(id){
+  const e=planRow(id)?.body||{};
+  planForm('До ближайшего платежа',planField('name','Название',e.name,'text','required')+
+    planSelect('type','Вид',e.type,[['income','Поступление по графику'],['maybe','Возможное поступление'],['expense','Обязательный расход']])+
+    planField('date','Дата зачисления или списания',e.date||todayK(),'date','required')+
+    planField('amount','Сумма, ₽',Math.abs(e.amount||0),'number','required min="0.01"'),v=>{
+      if(v.type==='expense')v.amount=-v.amount;
+      putPlan('cashEvent',v,id||uid());persist('strategy');
+    },planRemove(id));
+}
+function capitalTotals(){
+  const assets=planRows('asset').map(r=>r.body);
+  const sum=type=>assets.filter(x=>x.type===type).reduce((a,x)=>a+x.amount,0);
+  const portfolio=tot(C.pos,'valueNow');
+  const passive=C.pos.filter(x=>!x.closed&&!x.reinv).reduce((a,x)=>a+x.monNow,0)+assets.reduce((a,x)=>a+(x.income||0),0);
+  const gross=portfolio+assetKinds.filter(([k])=>k!=='debt'&&k!=='credit').reduce((a,[k])=>a+sum(k),0);
+  const debt=sum('debt')+sum('credit'), liquid=sum('cash'),available=sum('account');
+  const j=C.months.indexOf(C.curM);
+  const costs=planRow('costs')?.body.amount||(j<0?0:C.B.exp[j]);
+  let low=gross-debt, high=low;
+  for(const a of assets){
+    const isDebt=a.type==='debt';
+    if(!isDebt&&a.type!=='property')continue;
+    low-=isDebt?(a.upper??a.amount)-a.amount:a.amount-(a.lower??a.amount);
+    high+=isDebt?a.amount-(a.lower??a.amount):(a.upper??a.amount)-a.amount;
+  }
+  return {portfolio,gross,debt,liquid,available,net:gross-debt,low,high,passive,costs};
+}
+function linkedMoney(source){
+  if(!source)return null;
+  if(source==='carGoal')return C.goal.target?C.goal.saved:null;
+  if(source.startsWith('asset:'))return planRow(source.slice(6))?.body.amount;
+  if(source.startsWith('fund:'))return C.funds.find(x=>x.f.id===source.slice(5))?.balance[C.months.indexOf(C.curM)];
+  return capitalTotals()[source];
+}
+function financeShortcuts(){
+  return `<div class="plan-pair"><button class="card" data-act="tab" data-id="capital"><b>Капитал ›</b><div class="fsub">Имущество, долги, резерв</div></button>
+    <button class="card" data-act="tab" data-id="forecast"><b>Что, если? ›</b><div class="fsub">Покупки и прогноз по месяцам</div></button></div>`;
+}
+function capitalView(){
+  const c=capitalTotals(), records=planRows('asset'), history=planRows('snapshot').sort((a,b)=>a.body.date.localeCompare(b.body.date));
+  const months=c.costs>0?c.liquid/c.costs:null;
+  const cover=c.costs>0?c.passive/c.costs:null;
+  if(history.length>1)CH.netHistory={vals:history.map(r=>r.body.net),tips:history.map(r=>dRu(r.body.date)),axis:history.map(r=>r.body.date.slice(5)),kind:'line'};
+  return `<section class="card plan-cover"><div class="hero-l">Чистый капитал по учтённым данным</div>
+    <div class="hero-n num">${rub(c.net)}</div><div class="hero-s"><span>Активы <b>${rub(c.gross)}</b></span><span>Долги <b>${rub(c.debt)}</b></span></div>
+    ${c.low<c.high?`<p>Диапазон оценки · ${rub(c.low)} — ${rub(c.high)}</p>`:''}
+    ${!records.some(x=>x.body.type==='debt')?'<p class="hint">Остатки кредитов ещё не внесены. Укажите основной долг, включая ипотеку.</p>':''}</section>
+    <section class="card"><div class="row-between"><h3>Что учтено</h3>${planButton('asset','+ Добавить','','primary')}</div>
+    <button class="list-row" data-act="tab" data-id="invest"><span class="m">Портфель и вклады<div class="fsub">Из «Инвестиций», включая ПДС</div></span><b>${rub(c.portfolio)}</b>${CHEV}</button>
+    ${records.map(({id,body:r})=>{
+      const debt=['credit','debt'].includes(r.type);
+      return `<button class="list-row" data-act="strategy" data-op="asset" data-id="${esc(id)}"><span class="m">${esc(r.name)}<div class="fsub">${assetKinds.find(x=>x[0]===r.type)?.[1]}</div></span><b class="${debt?'neg':''}">${debt?'−':''}${rub(r.amount)}</b>${CHEV}</button>`;
+    }).join('')}
+    <p class="hint">Вносите только реальные остатки вне портфеля. Деньги в целях и фондах могут лежать на тех же счетах, поэтому автоматически не прибавляются.</p></section>
+    ${carRecord()}${cashPanel(c)}
+    <section class="card"><div class="row-between"><h3>Финансовая независимость</h3>${planButton('costs','Расходы')}</div>
+    <p class="hint">Расходы ${planRow('costs')?.body.amount?'вручную':'за текущий месяц из бюджета'} · ${rub(c.costs)}</p>
+    <div class="kpis">${kpiT('Резерв',months==null?'—':fmt1(months)+' мес.',rub(c.liquid)+' доступно')}${kpiT('Покрыто доходом',cover==null?'—':fmt1(cover*100)+'%',rub(c.passive)+' в месяц')}</div>
+    ${cover==null?'<p class="hint">Укажите месячные расходы для расчёта.</p>':planBar(cover)+`<p class="hint">До покрытия расходов не хватает ${rub(Math.max(0,c.costs-c.passive))} в месяц. В доход входят ожидаемые выплаты портфеля без реинвестирования и доходы внесённых активов.</p>`}</section>
+    <section class="card"><div class="row-between"><h3>История капитала</h3>${planButton('snapshot','Зафиксировать')}</div>
+    ${history.length>1?'<div class="chart" data-chart="netHistory"></div>':''}
+    ${history.slice().reverse().map(r=>`<div class="ro"><span>${dRu(r.body.date)}</span><b>${rub(r.body.net)}</b></div>`).join('')||'<p class="hint">Зафиксируйте стоимость имущества сегодня, чтобы сравнить её с будущей оценкой.</p>'}</section>`;
+}
+function editAsset(id,initial='account'){
+  const r=planRow(id)?.body||{type:initial};
+  const form=planForm('Актив или долг',planSelect('type','Категория',r.type,assetKinds)+planField('name','Название',r.name,'text','required')+
+    planField('amount','Стоимость или остаток долга, ₽',r.amount,'number','required min="0"')+
+    planField('lower','Нижняя оценка, ₽ · необязательно',r.lower,'number','min="0"')+
+    planField('upper','Верхняя оценка, ₽ · необязательно',r.upper,'number','min="0"')+
+    planField('grace','Сумма для льготы или ближайший платёж, ₽',r.grace,'number','min="0"')+
+    planField('due','Крайняя дата погашения',r.due,'date')+
+    planField('income','Чистый доход от актива в месяц, ₽',r.income||0,'number','min="0"'),v=>{
+    for(const k of ['lower','upper'])if(!['property','debt'].includes(v.type)||!fields[k].value)delete v[k];
+    if(v.lower>v.amount||v.upper<v.amount)return 'Сумма должна быть внутри диапазона';
+    if(v.type==='credit'&&(v.grace>v.amount||v.grace&&!v.due))return 'Проверьте сумму к погашению и срок';
+    if(v.type==='credit'||v.type==='debt')v.income=0;
+    if(v.type!=='credit'){delete v.grace;delete v.due;}
+    if(r.schedule&&v.type==='debt')v.schedule=r.schedule;
+    putPlan('asset',v,id||uid());persist('strategy');
+  },planRemove(id));
+  const fields=form.elements;
+  fields.type.onchange=()=>{
+    const credit=fields.type.value==='credit';
+    fields.grace.required=credit;
+    fields.lower.closest('.field').hidden=fields.upper.closest('.field').hidden=!['property','debt'].includes(fields.type.value);
+    fields.grace.closest('.field').hidden=fields.due.closest('.field').hidden=!credit;
+    fields.income.closest('.field').hidden=credit||fields.type.value==='debt';
+  };
+  fields.type.onchange();
+}
+
+/* Сценарий — независимый расчёт. Начало месяца: покупка. Конец: чистый поток. */
+function annuity(principal,rate,months){
+  const i=rate/1200;
+  return i?principal*i/(-Math.expm1(-months*Math.log1p(i))):principal/months;
+}
+function payoff(principal,rate,payment,term){
+  let interest=0,months=0;
+  while(principal>.005&&months<term){
+    const cost=principal*rate/1200;
+    interest+=cost;
+    principal-=payment-cost;
+    months++;
+  }
+  return {interest,months};
+}
+// Источники для покупки. Баланс капитала здесь не меняется.
+function carRecord(){
+  const d=planRow('car-deal')?.body;
+  if(!d)return '';
+  return `<section class="card"><h3>${esc(d.name)} · ${dRu(d.date)}</h3>
+    <div class="kpis">${kpi('Стоимость покупки',d.price,'свои '+rub(d.price-d.loan))}${kpi('Кредит',d.loan,d.rate+'% · '+d.term+' мес.')}</div>
+    <p>Платёж ${rub(d.payment)} · сверх долга ${rub(d.payment*d.term-d.loan)} · стартовые расходы ${rub(d.setup)}</p>
+    <p class="hint">Расходы и график добавлены в бюджет. Остаток кредита пересчитывается по отметкам платежей, без учёта досрочных взносов. Рыночную стоимость машины можно обновлять в капитале.</p></section>`;
+}
+function editCarDeal(id){
+  if(planRow('car-deal'))return toast('Покупка уже записана');
+  const p=planRow(id).body, r=projectPlan(p);
+  const money=(k,label,v)=>planField(k,label,Math.round(v*100)/100,'number','min="0" required');
+  const accounts=planRows('asset').filter(x=>x.body.type==='account');
+  const form=planForm('Фактическая покупка',planField('name','Автомобиль','','text','required')+
+    planField('date','Дата сделки',todayK(),'date','required max="'+todayK()+'"')+
+    money('price','Цена, ₽',p.price)+money('setup','Оформление и разовые траты, ₽',p.setup||0)+
+    money('loan','Тело кредита, ₽',r.loan)+money('rate','Годовая ставка, %',p.loanRate)+
+    planField('term','Срок в месяцах',p.term,'number','required min="1" max="600"')+
+    planField('first','Дата первого платежа',dkey(addMonthsKD(TODAY(),1)),'date','required')+
+    money('payment','Платёж по договору, ₽ · 0 для аннуитета',0)+money('running','Содержание в месяц, ₽',p.running)+
+    planSelect('account','Списать взнос и оформление со счёта','',[['','Выберите способ учёта'],['updated','Остатки уже обновлены вручную'],...accounts.map(x=>[x.id,x.body.name+' · '+rub(x.body.amount)])])+
+    '<div id="dealTotals" class="hint"></div><p class="hint">Только для совершённой покупки. Будут добавлены автомобиль, долг, факт взноса, статьи бюджета и график платежей. Ранее созданные сценарии останутся для сравнения. Продажу бумаг и кладовой отразите отдельно.</p>',v=>{
+    if(planRow('car-deal'))return 'Покупка уже записана';
+    if(!Number.isInteger(v.term)||v.loan>v.price||!v.price||v.rate>150||v.loan&&v.first<v.date)return 'Проверьте цену, срок, ставку и даты';
+    v.payment=v.loan?v.payment||r2(annuity(v.loan,v.rate,v.term)):0;
+    if(v.payment*v.term+0.01*v.term<v.loan||v.loan&&v.payment<=v.loan*v.rate/1200)return 'Платёж не покрывает долг';
+    const down=r2(v.price-v.loan+v.setup),account=accounts.find(x=>x.id===v.account);
+    if(down&&!account&&v.account!=='updated')return 'Выберите счёт или подтвердите обновление остатков';
+    if(account&&account.body.amount<down)return 'На выбранном счёте не хватает денег';
+    if(!confirm('Записать реальную покупку и внести в бюджет '+rub(down)+' разово и '+rub(v.payment)+' по графику?'))return 'Запись отменена';
+    if(account)account.body.amount=r2(account.body.amount-down);
+    const end=dkey(addMonthsKD(parseD(v.first),v.term-1));
+    v.items=[];
+    function item(type,label,amount,start,until,period){
+      const it={id:uid(),type,name:v.name+' · '+label,amount,start,end:until,period,owner:'me',fund:'',comment:'Покупка автомобиля'};
+      S.items.push(it);v.items.push(it.id);return it;
+    }
+    if(down)factAdd(item('Разовая покупка','взнос и оформление',down,v.date,v.date,0).id,v.date.slice(0,7),down);
+    if(v.running)item('Обязательный расход','содержание',v.running,v.date,'',1);
+    if(v.loan){
+      const it=item('Кредит','автокредит',v.payment,v.first,end,1);
+      v.pay=uid();
+      S.payments.push({id:v.pay,name:it.name,item:it.id,itemName:it.name,amount:v.payment,start:v.first,until:end,repeat:'monthly',toFact:true,remind:5,note:v.rate+'%',created:v.date});
+      putPlan('asset',{type:'debt',name:it.name,amount:v.loan},'car-loan');
+    }
+    putPlan('asset',{type:'car',name:v.name,amount:v.price},'car-owned');
+    putPlan('carDeal',v,'car-deal');
+    UI.tab='capital';persist('items','payments','facts','strategy');saveUI();
+  });
+  form.oninput=()=>{
+    const n=k=>Number(form.elements[k].value);
+    const payment=n('loan')?(n('payment')||annuity(n('loan'),n('rate'),Math.max(1,n('term')))):0;
+    form.querySelector('#dealTotals').textContent='Своих средств с оформлением '+rub(n('price')-n('loan')+n('setup'))+' · в месяц '+rub(payment)+' · сверх долга '+rub(payment*n('term')-n('loan'));
+  };
+  form.oninput();
+}
+function updateCarLoan(id){
+  const d=planRow('car-deal')?.body, debt=planRow('car-loan');
+  if(!d||!debt||id!==d.pay)return false;
+  let balance=d.loan;
+  const paid=S.payLog.filter(l=>l.pay===id).sort((a,b)=>a.due.localeCompare(b.due));
+  for(const payment of paid)balance=Math.max(0,balance*(1+d.rate/1200)-payment.amount);
+  debt.body.amount=paid.length>=d.term?0:r2(balance);
+  return true;
+}
+function eligibleShares(){
+  return C.groups.filter(g=>g.g.kind==='Акции'&&!/^ti-iis-/.test(g.g.id)&&!/иис|долгосроч/i.test(g.g.name))
+    .flatMap(g=>g.pos.filter(r=>!r.closed).map(r=>({...r,broker:g.g.id==='ti-br-s'})));
+}
+function saleEstimate(p){
+  const shares=eligibleShares().filter(r=>p.stocks==='bank'?r.broker:p.stocks==='custom'&&p.selected?.includes(r.p.id));
+  const now=shares.reduce((s,r)=>s+r.valueNow,0);
+  const stocks=Math.max(0,now*(1+(p.change||0)/100)-(p.fee||0));
+  return {now,stocks,shares,sale:p.sold?(p.salePrice||0)-(p.saleCost||0):0};
+}
+function scenarioBudget(p){
+  if(!p.useBudget||p.frozen)return C.B;
+  const exclude=new Set([p.replaceItem,...(p.carItems||[])].filter(Boolean));
+  if(p.buy)for(const id of planRow('car-deal')?.body.items||[])exclude.add(id);
+  if(!exclude.size&&!p.prudent&&!p.ignoreInv)return C.B;
+  const rows=C.rows.filter(r=>!exclude.has(r.it.id)).map(r=>{
+    if(!p.prudent||TYPE_CAT[r.it.type]==='inc')return r;
+    return {...r,used:r.used.map((x,j)=>C.months[j]>=C.curM?Math.max(x,r.plan[j]):x)};
+  });
+  const budget=buildBal(C.months,rows,C.ins,C.gifts,C.pos,'used',C.al);
+  if(p.ignoreInv)budget.inc=budget.inc.map((v,j)=>v-budget.invest[j]-budget.invBack[j]);
+  return budget;
+}
+function resourceFields(p){
+  const fld=(k,l,min=0,max=1e10)=>planField(k,l,p[k]??0,'number','min="'+min+'" max="'+max+'"');
+  return `<details open><summary>Деньги к покупке</summary>
+  ${planSelect('carFund','Направлять в первый взнос до месяца покупки',p.carFund,[['','Не трогать фонды'],...(C.al?.funds||[]).filter(f=>f.kind==='save').map(f=>[f.id,f.name])])}
+  ${planSelect('fixedSavings','До покупки',p.fixedSavings?'fixed':'budget',[['budget','Брать остаток бюджета и выбранный фонд'],['fixed','Задать чистые накопления вместо бюджета']])}
+  <div class="plan-pair">${fld('saveFirst','Первый месяц, ₽')}${fld('saveNext','Далее в месяц, ₽')}</div>
+  <p class="hint">При фиксированной сумме до покупки бюджет и фонд не прибавляются. Отдельные события сохраняются — оставьте только суммы сверх этих накоплений.</p>
+  <p class="hint">Возвращаем только отчисления, уже вычтенные из бюджета. После покупки они снова идут в фонд. Начальный остаток и старые бумаги не добавляются.</p>
+  ${planSelect('ignoreInv','Выплаты и возврат вложений в бюджете',p.ignoreInv?'yes':'no',[['yes','Исключить, учитывать только выбранную продажу'],['no','Учитывать поступления из бюджета']])}
+  ${planSelect('prudent','Неполный месяц',p.prudent?'yes':'no',[['yes','Расходы по статьям не ниже плана до конца месяца'],['no','Введённый факт заменяет план']])}
+  ${planSelect('replaceItem','Исключить из бюджета статью, заменённую событием',p.replaceItem,[['','Ничего не исключать'],...S.items.filter(x=>TYPE_CAT[x.type]==='inc').map(x=>[x.id,x.name])])}
+  ${planField('sold','Месяц продажи кладовой · пусто без продажи',p.sold,'month')}
+  <div class="plan-pair">${fld('salePrice','Цена, ₽')}${fld('saleCost','Налог, банк и расходы, ₽')}</div>
+  ${planSelect('stocks','Продать к началу месяца покупки',p.stocks,[['none','Не продавать'],['bank','Акции Т-Банка вне ИИС'],['custom','Только отмеченные бумаги']])}
+  <details><summary>Выбрать бумаги вручную</summary>${eligibleShares().map(r=>`<label class="list-row"><input type="checkbox" data-share="${esc(r.p.id)}" ${p.selected?.includes(r.p.id)?'checked':''}><span class="m">${esc(r.p.name)} · ${r.broker?'Т-Банк':'вручную'} · ${rub(r.valueNow)}</span></label>`).join('')||'Нет открытых позиций'}</details>
+  ${fld('change','Изменение за весь период к покупке, %',-100,1000)}${fld('fee','Комиссии и налог при продаже акций, ₽')}
+  <p class="hint">Суммы добавляются сверх бюджета. Уберите дубли из событий. Продажа кладовой поступает в конце месяца, акции — перед покупкой. Долгосрочные активы не продаются.</p></details>
+  <details><summary>Путешествия и дом</summary>
+  ${planField('landFrom','Покупать землю отдельно начиная с месяца',p.landFrom,'month')}
+  ${fld('landPrice','Цена земли в начале расчёта, ₽')}${fld('landGrowth','Рост цены земли в год, %',0,100)}${fld('landFees','Оформление и подготовка, ₽')}
+  ${fld('landBuffer','Дополнительный запас сверх резерва, ₽')}
+  <p class="hint">Участок оплачивается в конце первого подходящего месяца из свободных денег. При отдельной покупке укажите ниже цену дома без земли. Очистите месяц, чтобы отключить.</p>
+  ${planField('trip','Первая поездка · пусто без поездок',p.trip,'month')}${fld('tripCost','Бюджет на двоих, ₽')}${fld('tripEvery','Повтор через месяцев · 0 один раз',0,120)}${fld('tripGrowth','Удорожание в год, %',0,100)}
+  ${planSelect('housing','Квартира и дом',p.housing,[['keep','Оставить квартиру'],['sell','Продать квартиру при покупке дома'],['rent','Сдавать после переезда'],['build','Строить поэтапно без новой ипотеки']])}
+  ${fld('flatNet','Продажа за вычетом ипотеки и расходов, ₽')}${fld('oldPayment','Высвободится платёж после продажи, ₽/мес.')}${fld('rent','Чистая аренда после переезда, ₽/мес.')}
+  ${planField('buildStart','Начало стройки · равные части до конца расчёта',p.buildStart,'month')}
+  ${planField('roofMonth','Второй этап · пусто для равных частей',p.roofMonth,'month')}
+  ${fld('stageOne','Первый этап, %',0,100)}${fld('stageTwo','Второй этап, %',0,100)}
+  <p class="hint">При стройке за свои деньги остаток оплачивается в конце расчёта. Проверьте даты и доли по договору.</p>
+  <p class="hint">Для стройки делим полную будущую стоимость на месяцы работ. Для продажи и аренды укажите чистые суммы на дату переезда.</p></details>`;
+}
+function resourceSummary(p,r,id){
+  const {now,stocks,shares,sale}=r.sources;
+  return `<section class="card"><h3>Деньги по месяцам</h3>
+    <div class="field"><label>На конец месяца<select id="cashMonth" data-forecast="${esc(id)}">${r.rows.map(x=>`<option value="${x.date}" ${x.date===(p.buy?mKey(mIdx(p.buy)-1):p.end)?'selected':''}>${monthTitle(mIdx(x.date))}</option>`).join('')}</select></label></div>
+    <div id="cashReadout"></div>
+    <p class="hint">Стартовая сумма плюс бюджет и события. Свободно сверх резерва. Введённые факты заменяют план по статье${p.prudent?', с сохранением минимума расходов текущего и будущих месяцев':''}. Долгосрочный портфель не прибавляется.</p>
+    ${p.fixedSavings?'<p class="hint">Вместо бюджета до покупки · '+rub(p.saveFirst)+' в первый месяц, затем '+rub(p.saveNext)+' в месяц.</p>':p.carFund?`<div class="ro"><span>Из накопительного фонда к покупке</span><b>${rub(r.redirected)}</b></div>`:''}
+    ${p.sold?`<div class="ro"><span>Кладовая · ${p.sold}</span><b>${rub(sale)}</b></div>${p.buy&&p.sold>=p.buy?'<p class="hint">Поступит после покупки, взнос не увеличит.</p>':''}`:''}
+    ${p.buy&&['bank','custom'].includes(p.stocks)?`<h3>Акции к ${p.buy}</h3>
+      <div class="kpis">${kpi('Сейчас',now,shares.length+' позиций')}${kpi('К продаже',stocks,(p.change||0)+'% за период, после расходов')}</div>
+      ${[-30,0,20].map(x=>`<div class="ro"><span>${x>0?'+':''}${x}%</span><b>${rub(Math.max(0,now*(1+x/100)-(p.fee||0)))}</b></div>`).join('')}
+      <details><summary>Состав и даты оценки</summary>${shares.map(x=>`<div class="ro"><span>${esc(x.p.name)} · ${esc((x.p.q?.t||x.p.valueDate||'нет даты').slice(0,10))}</span><b>${rub(x.valueNow)}</b></div>`).join('')}</details>
+      <p class="hint">Последние данные раздела «Инвестиции». Это сценарии цен, без гарантии роста. После реальной продажи замените прогноз фактом.</p>`:''}
+    ${p.trip?`<div class="ro"><span>Поездки за период · ${r.rows.filter(x=>x.travel).length}</span><b>${rub(r.rows.reduce((s,x)=>s+x.travel,0))}</b></div>`:''}
+    </section>`;
+}
+function cashReadout(){
+  const select=document.getElementById('cashMonth');
+  if(!select)return;
+  const p=planRow(select.dataset.forecast)?.body;
+  if(!p)return;
+  const x=projectPlan(p).rows.find(x=>x.date===select.value);
+  if(x)document.getElementById('cashReadout').innerHTML=`<div class="kpis">${kpi('Остаток',x.balance,x.source)}${kpi('Сверх резерва',x.balance-p.reserve,'минус означает нехватку')}</div><div class="fsub">Доход ${rub(x.income)} · расходы с платежом ${rub(x.costs+x.payment)} · взнос и оформление ${rub(x.purchase)} · продажа акций ${rub(x.stockCash)} · доходность ${rub(x.interest)}</div>`;
+}
+document.addEventListener('change',e=>{
+  if(e.target.id==='cashMonth')cashReadout();
+  if(e.target.id==='scenarioPicker')strategyAction({op:'scenario',id:e.target.value});
+});
+function projectPlan(p){
+  const first=mIdx(p.start), last=mIdx(p.end), buy=mIdx(p.buy);
+  const sources=saleEstimate(p),B=scenarioBudget(p),build=p.housing==='build';
+  const fund=p.carFund?C.al?.funds.findIndex(f=>f.kind==='save'&&f.id===p.carFund):-1;
+  let land=null,redirected=0;
+  const startBuild=mIdx(p.buildStart), trip=mIdx(p.trip);
+  const construction=build?p.house*Math.pow(1+p.growth/100,(last-first+1)/12)/(last-startBuild+1):0;
+  const monthly=Math.pow(1+p.yield/100,1/12)-1;
+  let loan=p.loan,carPayment=p.payment||annuity(loan,p.loanRate,p.term);
+  const rows=[];
+  let balance=p.cash, min=balance, low=p.start, firstGap='', ready='', before=null;
+  function track(amount,date){
+    if(amount<min){min=amount;low=date;}
+    if(amount<0&&!firstGap)firstGap=date;
+  }
+  for(let m=first;m<=last;m++){
+    const date=mKey(m), j=C.months.indexOf(m);
+    const usePlan=p.useBudget&&(!p.budgetUntil||date<=p.budgetUntil);
+    const actual=usePlan&&!p.frozen&&j>=0&&S.items.length>0;
+    const saved=usePlan?p.budget?.[date]:null;
+    let income=actual?B.inc[j]:saved?.[0]??p.income;
+    let costs=actual?B.exp[j]+B.sav[j]:saved?.[1]??p.expense*Math.pow(1+p.inflation/100,(m-first)/12);
+    const travel=p.trip&&m>=trip&&(m===trip||p.tripEvery&&(m-trip)%p.tripEvery===0)?p.tripCost*Math.pow(1+(p.tripGrowth||0)/100,(m-trip)/12):0;
+    costs+=travel;
+    const fixed=!!p.fixedSavings&&buy!=null&&m<buy;
+    if(fixed){income=m===first?p.saveFirst:p.saveNext;costs=0;}
+    const transfer=!fixed&&buy!=null&&m<buy&&p.carFund?(actual?(B.funds[fund]?.amt[j]||0):saved?p.savedFund?.[date]||0:0):0;
+    redirected+=transfer;
+    costs-=transfer;
+    let stage=0;
+    if(build&&m>=startBuild){
+      const pct=date===p.buildStart?p.stageOne:date===p.roofMonth?p.stageTwo:m===last?100-p.stageOne-p.stageTwo:0;
+      stage=p.roofMonth?construction*(last-startBuild+1)*pct/100:construction;
+      costs+=stage;
+    }
+    if(date===p.sold)income+=sources.sale;
+    if(m===last&&p.housing==='sell')income+=p.flatNet||0;
+    for(const flow of p.flows){
+      if(date<flow.from||(flow.to&&date>flow.to))continue;
+      if(flow.amount>0)income+=flow.amount;
+      else costs-=flow.amount;
+    }
+    const stockCash=m===buy?sources.stocks:0;
+    balance+=stockCash;
+    if(m===buy){
+      before=balance;
+      if(p.autoLoan){
+        const available=Math.max(0,before-p.reserve-(p.setup||0));
+        loan=Math.max(0,p.price-available);
+        carPayment=annuity(loan,p.loanRate,p.term);
+      }
+    }
+    const purchase=m===buy?p.price-loan+(p.setup||0):0;
+    balance-=purchase;
+    track(balance,date);
+    const interest=p.yieldFrom&&date<p.yieldFrom?0:Math.max(balance-p.reserve,0)*monthly;
+    if(buy!=null&&m>=buy)costs+=p.running;
+    const loanStart=buy!=null?mIdx(p.firstPayment)||buy:null;
+    const payment=loanStart!=null&&m>=loanStart&&m<loanStart+p.term?carPayment:0;
+    let landPaid=0;
+    if(p.landFrom&&!land&&date>=p.landFrom&&(!p.buy||date>=p.buy)&&(!build||date<=p.buildStart)){
+      const price=p.landPrice*Math.pow(1+(p.landGrowth||0)/100,(m-first+1)/12);
+      const total=price+(p.landFees||0);
+      if(balance+interest+income-costs-payment>=total+p.reserve+(p.landBuffer||0)){
+        landPaid=total;costs+=total;land={date,price,total};
+      }
+    }
+    const free=income-costs-payment;
+    balance+=interest+free;
+    track(balance,date);
+    const house=p.house*Math.pow(1+p.growth/100,(m-first+1)/12);
+    const down=build?0:house*p.percent/100;
+    if((!p.landFrom||land)&&balance>=down+p.reserve&&m>=buy)ready=ready||date;
+    else ready='';
+    rows.push({date,income,costs,free,travel,stockCash,transfer,stage,landPaid,interest,purchase,payment,balance,house,down,source:fixed?'Накопления':actual?'План / факт':saved?'Выгрузка':'Вручную'});
+  }
+  const final=rows[rows.length-1];
+  const mortgage=build?0:annuity(final.house-final.down,p.rate,p.years*12);
+  const affordable=Math.max(0,final.balance-p.reserve);
+  return {rows,final,mortgage,affordable,ready,firstGap,min,low,before,carPayment,loan,sources,construction,land,redirected};
+}
+const scenarioNumbers={
+ cash:['На старте, ₽',0],reserve:['Неприкосновенный резерв, ₽',0],yield:['Эффективная доходность сверх резерва, % в год',-99,100],
+ income:['Доход в месяц, ₽',0],expense:['Расходы в месяц, ₽',0],inflation:['Рост расходов в год, %',0,100],
+ price:['Стоимость покупки, ₽',0],loan:['В кредит, ₽',0],term:['Срок кредита, мес.',1,600],loanRate:['Годовая ставка, %',0,150],payment:['Платёж вручную, ₽ · 0 для расчёта по ставке',0],running:['Содержание с месяца покупки, ₽ в месяц',0],
+ house:['Дом на старте, ₽ · без земли, если она отдельно',1],growth:['Рост цены в год, %',0,100],percent:['Первоначальный взнос, %',0,100],rate:['Ставка ипотеки, %',0,100],years:['Срок ипотеки, лет',1,50]
+};
+function validateScenario(p){
+  const month=v=>/^20\d\d-(0[1-9]|1[012])$/.test(v);
+  if(!p.name||!month(p.start)||!month(p.end)||p.end<p.start||mIdx(p.end)-mIdx(p.start)>=480)return 'Задайте период от 1 месяца до 40 лет';
+  if(p.budgetUntil&&!month(p.budgetUntil))return 'Проверьте период бюджета';
+  if(p.budget&&Object.entries(p.budget).some(([date,pair])=>!month(date)||!Array.isArray(pair)||pair.length!==2||!pair.every(Number.isFinite)))return 'Проверьте суммы выгрузки';
+  for(const [k,[label,min,max=1e12]] of Object.entries(scenarioNumbers)){
+    if(!Number.isFinite(p[k])||p[k]<min||p[k]>max)return 'Проверьте поле «'+label+'»';
+  }
+  if(!Number.isInteger(p.term)||!Number.isInteger(p.years))return 'Срок кредита должен быть целым числом';
+  if(p.extra!=null&&(!Number.isFinite(p.extra)||p.extra<0))return 'Проверьте досрочный платёж';
+  if(p.setup!=null&&(!Number.isFinite(p.setup)||p.setup<0))return 'Проверьте разовые расходы';
+  if(p.yieldFrom&&!month(p.yieldFrom))return 'Проверьте начало начисления процентов';
+  if(p.fixedSavings&&(!p.buy||![p.saveFirst,p.saveNext].every(n=>Number.isFinite(n)&&n>=0)))return 'Укажите месяц покупки и суммы накоплений';
+  if(p.savedFund&&Object.values(p.savedFund).some(v=>!Number.isFinite(v)||v<0))return 'Проверьте отчисления';
+  for(const k of ['landPrice','landFees','landGrowth','landBuffer','stageOne','stageTwo'])if(p[k]!=null&&(!Number.isFinite(p[k])||p[k]<0||p[k]>1e10))return 'Проверьте параметры участка и стройки';
+  if(p.landFrom&&(!month(p.landFrom)||p.landFrom<p.start||p.landFrom>p.end||!(p.landPrice>0)||p.landGrowth>100))return 'Проверьте дату и стоимость земли';
+  if(p.housing==='build'&&p.roofMonth&&(!month(p.roofMonth)||p.roofMonth<=p.buildStart||p.roofMonth>=p.end||!(p.stageOne>0&&p.stageTwo>0&&p.stageOne+p.stageTwo<100)))return 'Проверьте даты и доли трёх этапов';
+  for(const k of ['salePrice','saleCost','fee','change','tripCost','tripEvery','tripGrowth','flatNet','oldPayment','rent']){
+    if(p[k]!=null&&(!Number.isFinite(p[k])||p[k]<(k==='change'?-100:0)||p[k]>1e10))return 'Проверьте параметры продажи, дома и поездок';
+  }
+  if(p.selected&&!Array.isArray(p.selected)||p.carItems&&!Array.isArray(p.carItems)||p.change>1000||p.tripGrowth>100||p.tripEvery&&!Number.isInteger(p.tripEvery))return 'Проверьте параметры прогноза';
+  for(const k of ['sold','trip','buildStart'])if(p[k]&&(!month(p[k])||p[k]<p.start||p[k]>p.end))return 'Событие вне периода расчёта';
+  if(p.housing==='build'&&!p.buildStart||p.sold&&!(p.salePrice>0)||p.trip&&!(p.tripCost>0))return 'Задайте начало стройки, стоимость поездки или цену продажи';
+  if(p.firstPayment&&(!month(p.firstPayment)||p.firstPayment<p.buy))return 'Проверьте месяц первого платежа';
+  if(p.buy&&(!month(p.buy)||p.buy<p.start||p.buy>p.end))return 'Дата покупки вне периода расчёта';
+  if(p.buy&&!p.autoLoan&&(p.loan>p.price||!p.loan&&p.payment||p.payment*p.term>0&&p.payment*p.term<p.loan))return 'Проверьте сумму кредита и платежи';
+  if(!Array.isArray(p.flows)||p.flows.some(f=>!month(f.from)||f.to&&(!month(f.to)||f.to<f.from)||!Number.isFinite(f.amount)))return 'Проверьте периоды и суммы событий';
+  if(JSON.stringify(p).length>44000)return 'Слишком много данных для одной строки таблицы';
+}
+function flowFields(f={}){
+  return `<div class="plan-flow">${planField('event','Событие',f.name,'text','required maxlength="100"')}
+    <div class="plan-pair">${planField('from','С месяца',f.from,'month','required')}${planField('to','По месяц включительно',f.to,'month')}</div>
+    ${planField('amount','Изменение в месяц, ₽ · расход со знаком минус',f.amount,'number','required')}
+    <button type="button" class="btn small danger" data-remove-flow>Убрать событие</button></div>`;
+}
+function editForecast(id,copy=false){
+  const j=C.months.indexOf(C.curM);
+  const p=planRow(id)?.body||{name:'Мой расчёт',start:mKey(C.curM),end:mKey(C.curM+95),cash:0,reserve:0,yield:0,prudent:true,
+    useBudget:true,income:j<0?0:C.B.inc[j],expense:j<0?0:C.B.exp[j]+C.B.sav[j],inflation:0,
+    buy:'',price:0,loan:0,term:36,loanRate:0,payment:0,running:0,house:10000000,growth:0,percent:40,rate:10,years:30,flows:[]};
+  const numbers=keys=>keys.split(' ').map(k=>{
+    const [label,min,max]=scenarioNumbers[k];
+    return planField(k,label,p[k],'number',`required min="${min}" max="${max||1e12}"`);
+  }).join('');
+  const fields=planField('name','Название',p.name+(copy?' · копия':''),'text','required maxlength="120"')+
+    `<div class="plan-pair">${planField('start','Начало',p.start,'month','required')}${planField('end','Покупка дома в конце',p.end,'month','required')}</div>
+    ${planField('note','Допущения',p.note,'text','maxlength="1500"')}
+    ${numbers('cash reserve yield')}
+    ${planField('yieldFrom','Начислять проценты с месяца',p.yieldFrom,'month')}
+    ${planSelect('useBudget','Источник',p.frozen?'frozen':p.useBudget?'yes':'no',[['yes','Бюджет планера в пределах его периода'],...(p.budget?[['frozen','Фиксированная выгрузка']]:[]),['no','Только введённые ниже суммы']])}
+    ${planField('budgetUntil','Брать бюджет по месяц включительно',p.budgetUntil,'month')}
+    <p class="hint">Берём доходы за вычетом расходов и накоплений. Для отсутствующих месяцев при наличии используем суммы выгрузки. Дальше действуют суммы ниже с ростом расходов от начала расчёта.</p>
+    ${numbers('income expense inflation')}
+    <h3>Машина или другая покупка</h3>${planField('buy','Месяц покупки · очистите для отключения',p.buy,'month')}
+    ${numbers('price')}
+    ${planField('setup','Разовые расходы при покупке, ₽',p.setup||0,'number','min="0"')}
+    ${planSelect('autoLoan','Сумма кредита',p.autoLoan?'yes':'no',[['yes','Недостающая сумма с сохранением резерва'],['no','Введу вручную']])}
+    ${numbers('loan term loanRate payment running')}
+    ${planField('firstPayment','Первый платёж · по умолчанию месяц покупки',p.firstPayment,'month')}
+    ${resourceFields(p)}
+    <h3>Дом и ипотека</h3>${numbers('house growth percent rate years')}
+    ${planField('extra','Дополнительно в счёт долга каждый месяц, ₽',p.extra||0,'number','min="0"')}
+    <h3>Изменения по месяцам</h3><p class="hint">Добавляются к выбранной базе. Для разового платежа укажите один месяц в обоих полях.</p>
+    <div id="flows">${p.flows.map(flowFields).join('')}</div><button type="button" class="btn" id="moreFlow">+ Событие</button>`;
+  const form=planForm('Что, если?',fields,(v,el)=>{
+    const flows=Array.from(el.querySelectorAll('.plan-flow'),row=>{
+      const read=k=>row.querySelector('[name="'+k+'"]').value.trim();
+      return {name:read('event'),from:read('from'),to:read('to'),amount:+read('amount')};
+    });
+    const {event,from,to,amount,...fields}=v;
+    const scenario={...p,...fields,fixedSavings:v.fixedSavings==='fixed',ignoreInv:v.ignoreInv==='yes',prudent:v.prudent==='yes',selected:Array.from(el.querySelectorAll('[data-share]:checked'),x=>x.dataset.share),useBudget:v.useBudget!=='no',frozen:v.useBudget==='frozen',autoLoan:v.autoLoan==='yes',flows,budget:p.budget};
+    const error=validateScenario(scenario);
+    if(error)return error;
+    UI.forecast=putPlan('forecast',scenario,copy||!id?uid():id);
+    persist('strategy');
+  },copy?'':planRemove(id));
+  form.elements.autoLoan.onchange=()=>{
+    const auto=form.elements.autoLoan.value==='yes';
+    for(const key of ['loan','payment'])form.elements[key].closest('.field').hidden=auto;
+  };
+  form.elements.autoLoan.onchange();
+  form.onclick=e=>{
+    if(e.target.id==='moreFlow'){
+      document.getElementById('flows').insertAdjacentHTML('beforeend',flowFields({from:form.elements.start.value}));
+      form.querySelector('.plan-flow:last-child input').focus();
+    }
+    if(e.target.hasAttribute('data-remove-flow'))e.target.closest('.plan-flow').remove();
+  };
+}
+
+function purchaseRisk(p,rows,before,loan){
+  const after=rows.filter(r=>r.date>=p.buy);
+  const start=before-p.price+loan-(p.setup||0);
+  const low=Math.min(start,...after.map(r=>r.balance));
+  const worst=after.reduce((a,b)=>a.free<=b.free?a:b);
+  const comparison=[36,60].map(term=>{const amt=annuity(loan,p.loanRate,term);return `<div class="ro"><span>${term/12} г. · ${rub(amt)}/мес.</span><b>${rub(amt*term-loan)} процентов</b></div>`}).join('');
+  const stake=Math.min(loan,eligibleShares().filter(x=>x.broker).reduce((s,x)=>s+x.valueNow,0));
+  const delta=annuity(stake,p.loanRate,p.term);
+  const six=Math.pow(1+p.loanRate/1200,Math.min(6,p.term))-1;
+  return `<p class="${low<p.reserve?'neg':'pos'}">Минимум после покупки ${rub(low)}${low<p.reserve?' · из резерва не хватает '+rub(p.reserve-low):''}</p>
+    <div class="fsub">Самый напряжённый месяц · ${worst.date} · поток до процентов ${rub(worst.free)}</div>
+    ${loan?`<details open><summary>3 или 5 лет · ставка ${p.loanRate}%</summary>${comparison}<p class="hint">Аннуитет без страховок и досрочных платежей.</p></details>`:''}
+    ${stake>0&&p.autoLoan&&p.stocks==='none'?`<details><summary>Если продать акции Т-Банка</summary>
+      <p>${rub(stake)} в счёт взноса уменьшат платёж на ${rub(delta)} и проценты за весь срок на ${rub(delta*p.term-stake)}.</p>
+      <p class="hint">При одинаковых ежемесячных выплатах через ${Math.min(6,p.term)} мес. разница в долге составит ${rub(stake*(1+six))}. Для её покрытия нужен рост на ${fmt1(six*100)}% с учётом дивидендов. Без налогов и комиссий. Акции не включены в денежный резерв.</p></details>`:''}
+    ${p.autoLoan?`<details><summary>Платёж при другой ставке</summary>${[Math.max(0,p.loanRate-4),p.loanRate,p.loanRate+4].map(rate=>`<div class="ro"><span>${rate}%</span><b>${rub(annuity(loan,rate,p.term))}</b></div>`).join('')}</details>`:''}`;
+}
+function forecastView(){
+  const list=planRows('forecast');
+  const header=`<div class="actions">${planButton('forecast','+ Сценарий','','primary')}${planButton('loadPlan','Добавить из файла')}</div>`;
+  if(!list.length)return `<section class="card plan-cover"><h3>Что, если?</h3><p>Сравните разные даты покупки, рост дохода и условия кредита. Прогноз не меняет бюджет.</p>${header}</section>`;
+  const chosen=list.find(r=>r.id===UI.forecast)||list[0], p=chosen.body;
+  const overview=list.map(({id,body:s})=>{
+    if(validateScenario(s))return '';
+    const r=projectPlan(s);
+    const after=s.buy?Math.min(r.before-s.price+r.loan-(s.setup||0),...r.rows.filter(x=>x.date>=s.buy).map(x=>x.balance)):r.min;
+    return `<button class="plan-compare ${id===chosen.id?'chosen':''}" data-act="strategy" data-op="scenario" data-id="${esc(id)}">
+      <b>${esc(s.name)}</b><span>${s.buy?rub(r.carPayment)+' / мес. · кредит '+rub(r.loan):rub(r.final.balance)+' · '+esc(s.end)}</span>
+      <small class="${r.min<0||after<s.reserve?'neg':''}">${r.min<0?'Дефицит '+rub(-r.min)+' · '+r.low:s.buy?'Минимум после покупки '+rub(after):'Минимум '+rub(r.min)+' · '+r.low}</small></button>`;
+  }).join('');
+  if(validateScenario(p))return header+'<p>Проверьте параметры сценария.</p>'+planButton('forecast','Изменить',chosen.id);
+  const result=projectPlan(p);
+  const {rows,final,min,low,firstGap,mortgage,before,carPayment,affordable,ready,loan}=result;
+  CH.strategy={vals:rows.map(r=>r.balance),vals2:rows.map(r=>r.down+p.reserve),name1:'остаток',name2:'взнос и резерв',
+    tips:rows.map(r=>monthTitle(mIdx(r.date))),axis:rows.map(r=>axisMonth(mIdx(r.date))),kind:'line',signed:true};
+  const extra=p.extra||0, principal=p.housing==='build'?0:final.house-final.down;
+  const standard=payoff(principal,p.rate,mortgage,p.years*12);
+  const early=payoff(principal,p.rate,mortgage+extra,p.years*12);
+  const gap=Math.max(0,final.down-affordable), net=final.free+final.landPaid+final.travel-(p.sold===p.end?result.sources.sale:0)-mortgage-extra+(p.housing==='sell'?(p.oldPayment||0)-(p.flatNet||0):p.housing==='rent'?p.rent||0:0);
+  const years=[...new Set(rows.map(r=>r.date.slice(0,4)))];
+  return `<section class="card"><h3>Сравнение сценариев</h3>
+  <div class="field"><select id="scenarioPicker" aria-label="Выбрать сценарий">${list.map(x=>`<option value="${esc(x.id)}" ${x.id===chosen.id?'selected':''}>${esc(x.body.name)}</option>`).join('')}</select></div>
+  <div class="scenario-list">${overview}</div>${header}</section>
+  <section class="card plan-cover"><div class="row-between"><h3>${esc(p.name)}</h3>${planButton('forecast','Изменить',chosen.id)}</div>
+  ${p.buy?`<div class="kpis">${kpi('На взнос',p.price-loan,'в начале '+p.buy)}${kpi('В месяц с содержанием',carPayment+p.running,'из них кредит '+rub(carPayment))}</div>`:''}
+  <p class="hint">${esc(p.note||'')}</p>
+  <div class="fsub">Источники по месяцам · ${[...new Set(rows.map(r=>r.source))].map(source=>source+' '+rows.filter(r=>r.source===source).length).join(' · ')}</div>
+  <div class="hero-l">${firstGap?'Условный остаток':'Остаток'} к концу ${p.end}</div><div class="hero-n num">${rub(final.balance)}</div>
+  ${firstGap?`<p class="neg">Дефицит с ${firstGap} · до ${rub(-min)} в ${low}. Расчёт продолжается без стоимости покрытия дефицита.</p>`:''}
+  <div class="chart" data-chart="strategy"></div><div class="fsub">Остаток и необходимый взнос с резервом</div>
+  ${firstGap?'':`<p class="hint">Минимум ${rub(min)} в ${low}.</p>`}
+  ${p.buy?`<div class="plan-path"><b>Покупка · ${p.buy} · ${rub(p.price)}</b><p>Перед покупкой ${rub(before)}. Взнос ${rub(p.price-loan)}. Разовые расходы ${rub(p.setup||0)}.</p>
+    <div class="kpis">${kpi('Кредит',loan)}${kpi('Платёж в месяц',carPayment)}</div>
+    <p>После покупки ${rub(before-p.price+loan-(p.setup||0))} · резерв ${rub(p.reserve)}</p>
+    <div class="fsub">${p.payment&&!p.autoLoan?'Ручной платёж':p.loanRate+'% годовых'} · ${p.term} мес. · всего банку ${rub(carPayment*p.term)} · сверх долга ${rub(carPayment*p.term-loan)}</div>
+    <div class="fsub">Содержание · ${rub(p.running)} в месяц</div>
+    ${purchaseRisk(p,rows,before,loan)}</div>`:''}
+  ${planButton('duplicate','Сравнить другой вариант',chosen.id)}
+  ${p.buy&&p.price&&!planRow('car-deal')?planButton('carDeal','Зафиксировать покупку',chosen.id):''}</section>
+  ${resourceSummary(p,result,chosen.id)}
+  ${p.landFrom?`<section class="card"><h3>Участок отдельно от дома</h3>
+    ${result.land?`<div class="kpis">${kpi('Покупка · '+result.land.date,result.land.total,'включая подготовку')}${kpi('После покупки',rows.find(x=>x.landPaid).balance,'резерв '+rub(p.reserve))}</div>`:'<p class="neg">Денег на участок с запасом не хватает к сроку. Расчёт дома ниже условный.</p>'}
+    <p class="hint">Цена на старте ${rub(p.landPrice)}, рост ${p.landGrowth||0}% в год. Земля не входит в смету дома и не учитывается как взнос.</p></section>`:''}
+  ${p.housing==='build'?`<section class="card"><h3>Строительство по этапам</h3>
+    ${p.roofMonth?rows.filter(x=>x.stage).map(x=>`<div class="ro"><span>${x.date}</span><b>${rub(x.stage)}</b></div>`).join(''):`<p>С ${esc(p.buildStart)} по ${p.end} · ${rub(result.construction)} в месяц.</p>`}<p>Смета с ростом цен ${rub(final.house)}. Квартира остаётся.</p>
+    <p>Остаток после строительства ${rub(final.balance)} · дефицит до резерва в худший месяц ${rub(Math.max(0,p.reserve-Math.min(...rows.filter(x=>x.date>=p.buildStart).map(x=>x.balance))))}</p></section>`:`
+  <section class="card"><h3>Дом · ${esc(p.end)}</h3>
+    <p class="hint">${p.housing==='sell'?'Продажа квартиры в конце срока добавит '+rub(p.flatNet||0)+' после закрытия ипотеки. Высвободится '+rub(p.oldPayment||0)+' в месяц.':p.housing==='rent'?'После переезда аренда добавит '+rub(p.rent||0)+' в месяц.':'Квартира остаётся у семьи.'}</p>
+    <div class="kpis">${kpi(p.landFrom?'Дом без земли':'Цена с участком',final.house)}${kpi('Взнос '+p.percent+'%',final.down)}${kpi('Доступно сверх резерва',affordable)}${kpi('Не хватает на взнос',gap)}</div>
+    ${planBar(affordable/(final.down||1))}
+    <p class="hint">${ready?'Взнос с резервом доступен с '+ready:'К концу периода взнос с резервом не набран'}. ${firstGap?'Результат условный до устранения дефицита.':''}</p>
+    <div class="ro"><span>Ипотека · ${p.rate}% на ${p.years} лет</span><b>${rub(final.house-final.down)}</b></div>
+    <div class="ro"><span>Платёж в месяц</span><b>${rub(mortgage)}</b></div>
+    ${affordable>final.down?`<p class="hint">Если направить весь остаток сверх резерва на взнос, платёж составит ${rub(annuity(Math.max(0,final.house-affordable),p.rate,p.years*12))} в месяц.</p>`:''}
+    ${extra?`<div class="ro"><span>Досрочно в месяц</span><b>${rub(extra)}</b></div>`:''}
+    <div class="ro"><span>Проценты за ${early.months} мес.</span><b>${rub(early.interest)}</b></div>
+    ${extra?`<div class="fsub">При сокращении срока экономия ${rub(standard.interest-early.interest)} и ${standard.months-early.months} мес.</div>`:''}
+    <div class="ro"><span>После нового платежа</span><b class="${net<0?'neg':'pos'}">${rub(net)}</b></div>
+    ${final.income>0?`<div class="fsub">Новый платёж · ${fmt1(mortgage/final.income*100)}% дохода последнего месяца</div>`:''}
+    <p class="hint">По бюджету последнего месяца. Платёж рассчитан для указанного взноса. Для действующих кредитов сохраняются внесённые расходы.</p>
+    <details><summary>Если ставка изменится</summary>${[Math.max(0,p.rate-2),p.rate+2,p.rate+4].map(rate=>`<div class="ro"><span>${rate}%</span><b>${rub(annuity(final.house-final.down,rate,p.years*12))} / мес.</b></div>`).join('')}</details>
+  </section>`}
+  <section class="card"><h3>Денежный поток</h3><p class="hint">Покупка в начале месяца, первый платёж ${esc(p.firstPayment||p.buy||'—')}. Доходность на положительную сумму сверх резерва. На дефицит проценты не начисляются. Все суммы в ₽.</p>
+  ${years.map(year=>{
+    const period=rows.filter(r=>r.date.startsWith(year));
+    return `<details><summary>${year} · остаток ${rub(period.at(-1).balance)}</summary>
+      <div class="flow-scroll"><table><thead><tr><th>Месяц</th><th>Доход</th><th>Расходы и отчисления</th><th>Платёж</th><th>Покупка</th><th>Проценты</th><th>Поток</th><th>Остаток</th><th>Источник</th></tr></thead>
+      <tbody>${period.map(r=>`<tr><td>${monthShort(mIdx(r.date))}</td>${[r.income+r.stockCash,r.costs,r.payment,r.purchase,r.interest,r.free+r.stockCash-r.purchase+r.interest,r.balance].map(n=>`<td class="${n<0?'neg':''}">${fmt(n)}</td>`).join('')}<td>${r.source}</td></tr>`).join('')}</tbody></table></div></details>`;
+  }).join('')}</section>`;
+}
+function readPlanJSON(text){
+  let data=JSON.parse(text.trim());
+  if(typeof data==='string')data=JSON.parse(data.trim());
+  if(data&&!data.format&&!Array.isArray(data.items)){
+    if(data.asOf&&Array.isArray(data.rows))data={cashPlan:data};
+    if(data.cashPlan||Array.isArray(data.scenarios)&&Array.isArray(data.dreams))data.format='moyplan-scenarios-1';
+  }
+  return data;
+}
+function previewCashPlan(pack,preview,scenarios=[]){
+  const date=s=>typeof s==='string'&&/^20\d\d-\d\d-\d\d$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
+  const valid=n=>Number.isFinite(n)&&n>=0&&n<1e12;
+  if(!date(pack.asOf)||!Array.isArray(pack.rows)||!pack.rows.length)throw Error('Проверьте дату и список операций');
+  const ids=new Set();
+  const entries=pack.rows.map(r=>{
+    if(!r||typeof r.name!=='string'||!r.name.trim()||typeof r.key!=='string'||!/^[a-z0-9-]{1,48}$/.test(r.key)||ids.has(r.key))throw Error('Проверьте названия и ключи записей');
+    ids.add(r.key);
+    const id='cash-'+pack.asOf+'-'+r.key, {name,type,amount}=r;
+    const asset=['account','credit','debt','property'].includes(type);
+    const body={name,type,amount};
+    if(asset){
+      if(!valid(amount))throw Error('Проверьте остатки');
+      if(type==='debt'||type==='property'){
+        for(const k of ['lower','upper'])if(r[k]!=null){
+          if(!valid(r[k])||(k==='lower'?r[k]>amount:r[k]<amount))throw Error('Проверьте границы оценки');
+          body[k]=r[k];
+        }
+      }
+      if(type==='credit'){
+        if(!valid(r.grace)||r.grace>amount||!date(r.due))throw Error('Проверьте платёж');
+        Object.assign(body,{grace:r.grace,due:r.due});
+      }
+    }else{
+      if(!['income','expense','maybe'].includes(type)||!date(r.date)||!valid(type==='expense'?-amount:amount))throw Error('Проверьте операцию');
+      body.date=r.date;
+    }
+    const kind=asset?'asset':'cashEvent';
+    const s=r.schedule, old=planRow(id);
+    if(type==='debt'&&s&&S.items.some(it=>it.id===s.item&&it.name===s.name&&it.type==='Кредит')){
+      if(!date(s.start)||!date(s.end)||s.start>s.end||!valid(s.regular)||!valid(s.last)||s.regular*(mIdx(s.end)-mIdx(s.start))+s.last!==amount)throw Error('Проверьте график рассрочки');
+      body.schedule={item:s.item,start:s.start,end:s.end,regular:s.regular,last:s.last};
+    }
+    const update=old?.kind==='asset'&&old.body.type==='debt'&&type==='debt'&&old.body.amount===r.previous&&old.body.name===r.previousName;
+    const exists=!update&&(!!old||planRows(kind).some(x=>x.body.type===type&&x.body.name===name&&x.body.date===body.date));
+    return {id,kind,body,exists,update};
+  });
+  preview.innerHTML=`<h3>Остатки на ${dRu(pack.asOf)} и платежи</h3><p class="hint">${esc(String(pack.note||''))} Снимите отметку, если запись уже есть под другим названием. Прошедшие поступления исключаются из прогноза.</p>
+    ${entries.map(({body:b,exists},i)=>`<label class="list-row"><input type="checkbox" value="${i}" ${exists?'disabled':'checked'}><span class="m">${esc(b.name)} · ${rub(['credit','debt'].includes(b.type)?-b.amount:b.amount)}<span class="fsub"> ${b.due?'К оплате '+rub(b.grace)+' до '+dRu(b.due):b.date?dRu(b.date):b.lower!=null||b.upper!=null?rub(b.lower??b.amount)+' — '+rub(b.upper??b.amount):'Остаток'}${exists?' · уже есть':''}</span></span></label>`).join('')}
+    ${scenarios.length?`<h3>Сценарии · ${scenarios.length}</h3><details><summary>Посмотреть названия</summary>${scenarios.map(s=>`<p>${esc(s.name)}</p>`).join('')}</details>
+    <p class="hint">Совпадающие по названию сценарии останутся без изменений. Статьи, факты, задачи и портфель сохранятся. Добавленные записи синхронизируются с подключённой таблицей.</p>`:''}
+    <button class="btn primary" type="button">${scenarios.length?'Добавить выбранные записи и сценарии':'Добавить в капитал'}</button>`;
+  entries.forEach(({body,update,exists},i)=>{
+    if(exists)return;
+    const s=body.schedule,label=preview.querySelectorAll('label')[i];
+    if(update)label.append(' · Заменить прежний долг '+rub(planRow(entries[i].id).body.amount));
+    if(s)label.append(' · Обновить план и платежи с '+dRu(s.start)+' по '+dRu(s.end)+' по '+rub(s.regular)+', последний '+rub(s.last));
+  });
+  preview.querySelector('button').onclick=()=>{
+    if(REMOTE&&(!canSave||saving||isDirty()))return toast('Дождитесь синхронизации перед добавлением');
+    for(const input of preview.querySelectorAll('input:checked')){
+      const r=entries[input.value];
+      if(!r.exists&&(!planRow(r.id)||r.update))putPlan(r.kind,r.body,r.id);
+    }
+    for(const scenario of scenarios)if(!planRows('forecast').some(r=>r.body.name===scenario.name))putPlan('forecast',scenario);
+    UI.section='fin';UI.tab='capital';UI.detail=null;UI.page=null;
+    if(scenarios.length)UI.forecast=planRows('forecast').find(r=>r.body.name===scenarios[0].name).id;
+    persist('strategy');closeSheet();saveUI();render();window.scrollTo(0,0);
+  };
+}
+function importPlan(pasted){
+  openSheet(`<h2>Добавить план</h2><p class="hint">Проверьте записи перед добавлением. Существующие данные сохранятся.</p>
+    <input type="file" id="planUpload" accept=".json,.txt,application/json,text/plain">
+    <details><summary>Вставить текст JSON</summary><textarea id="planText" aria-label="JSON сценариев"></textarea>
+    <button class="btn" id="readPlan">Проверить</button></details><div id="planPreview"></div>`);
+  const input=document.getElementById('planUpload');
+  const preview=document.getElementById('planPreview');
+  input.onchange=async()=>{
+    const file=input.files[0];
+    preview.replaceChildren();
+    if(!file)return;
+    try{
+      if(file.size>1000000)throw Error('Слишком большой файл');
+      const text=await file.text();
+      if(input.files[0]===file)showPack(readPlanJSON(text));
+    }catch(e){preview.textContent='Файл не прочитан. '+e.message;}
+  };
+  document.getElementById('readPlan').onclick=()=>{
+    try{showPack(readPlanJSON(document.getElementById('planText').value));}
+    catch(e){preview.textContent='Проверьте текст JSON';}
+  };
+  if(pasted)showPack(pasted);
+  function showPack(pack){
+    try{
+      if(pack.format!=='moyplan-scenarios-1')throw Error('Ожидается файл плана');
+      if(pack.cashPlan&&!pack.scenarios)return previewCashPlan(pack.cashPlan,preview);
+      if(!Array.isArray(pack.scenarios)||!pack.scenarios.length||!Array.isArray(pack.dreams))throw Error('Ожидается файл сценариев');
+      for(const s of pack.scenarios){
+        const error=validateScenario(s);
+        if(error||typeof s.name!=='string'||typeof s.useBudget!=='boolean')throw Error(error||'Неверные параметры');
+      }
+      if(pack.cashPlan&&!pack.dreams.length)return previewCashPlan(pack.cashPlan,preview,pack.scenarios);
+      for(const d of pack.dreams){
+        if(!d.name||!Array.isArray(d.steps)||!d.steps.every(g=>typeof g.name==='string'&&Number.isInteger(g.year)&&Number.isFinite(g.target)&&(!g.paths||g.paths.length===2&&g.paths.every(p=>typeof p.name==='string'&&Array.isArray(p.tasks)))))throw Error('Проверьте цели');
+      }
+      preview.innerHTML=`<p>${pack.scenarios.map(s=>esc(s.name)).join(' · ')}</p><p>${pack.dreams.map(d=>esc(d.name)).join(' · ')}</p><button class="btn primary" type="button">Добавить новые записи</button>`;
+      preview.querySelector('button').onclick=()=>{
+        const ids=pack.scenarios.map(s=>{
+          const old=planRows('forecast').find(r=>r.body.name===s.name);
+          return old?old.id:putPlan('forecast',s);
+        });
+        for(const d of pack.dreams){
+          if(planRows('dream').some(r=>r.body.name===d.name))continue;
+          const dream=putPlan('dream',{name:d.name,note:d.note,color:d.color});
+          for(const step of d.steps){
+            const g={...FORMS.goal.blank(),name:step.name,deadline:step.deadline||step.year+'-12-31',unit:'₽',target:step.target,current:step.current||0};
+            S.goals.push(g);
+            const l={dream,year:step.year,scenario:ids[step.scenario||0],source:step.source==='carGoal'?'carGoal':'',active:0,branches:[[],[]],history:[]};
+            if(step.paths){
+              Object.assign(l,{question:step.question,date:step.date,path0:step.paths[0].name,path1:step.paths[1].name});
+              step.paths.forEach((path,i)=>path.tasks.forEach(name=>{
+                const t=newTask(String(name),g.id,'');t.due=i?step.date:step.start;
+                l.branches[i].push(t.id);S.tasks.push(t);
+              }));
+            }
+            putPlan('link',l,'goal-'+g.id);
+          }
+        }
+        UI.forecast=ids[0];UI.section='fin';UI.tab='forecast';UI.detail=null;UI.page=null;
+        persist('strategy',...(pack.dreams.length?['goals','tasks']:[]));closeSheet();saveUI();render();window.scrollTo(0,0);toast('План добавлен');
+      };
+    }catch(e){preview.textContent='Файл не прочитан. '+e.message;}
+  };
+}
+
+/* Локальные версии не входят в выгружаемый план и не отправляются в таблицу. */
+let versionDB, autoVersion='', backupProblem='';
+function versionStore(){
+  if(!versionDB)versionDB=new Promise((resolve,reject)=>{
+    const request=indexedDB.open('moyplan.versions',1);
+    request.onupgradeneeded=()=>request.result.createObjectStore('copies',{keyPath:'id'}).createIndex('owner','owner');
+    request.onerror=()=>reject(request.error);
+    request.onsuccess=()=>resolve(request.result);
+  });
+  return versionDB;
+}
+async function saveVersion(reason,automatic=false){
+  if(!S||!canSave)throw Error('План не загружен');
+  const owner=remoteId()||'local', date=todayK(), slot=owner+'|'+date;
+  if(automatic&&autoVersion===slot)return;
+  const record={id:automatic?slot:slot+'|'+uid(),owner,date,time:Date.now(),reason,data:JSON.stringify(S)};
+  const db=await versionStore();
+  await new Promise((resolve,reject)=>{
+    const tx=db.transaction('copies','readwrite'), store=tx.objectStore('copies');
+    const read=store.index('owner').getAll(owner);
+    read.onsuccess=()=>{
+      const old=read.result;
+      if(automatic&&old.some(v=>v.id===slot))return;
+      store.put(record);
+      old.sort((a,b)=>b.time-a.time).slice(29).forEach(v=>store.delete(v.id));
+    };
+    tx.oncomplete=resolve;
+    tx.onabort=()=>reject(tx.error);
+  });
+  if(automatic)autoVersion=slot;
+  backupProblem='';
+}
+function autoBackup(){
+  if(S&&canSave)saveVersion('Начало дня',true).catch(()=>{backupProblem='Не удалось сохранить локальную версию. Проверьте свободное место.';});
+}
+async function backupList(){
+  openSheet('<h2>История копий</h2><div id="versionList">Загружаю…</div>');
+  const el=document.getElementById('versionList'), owner=remoteId()||'local';
+  try{
+    const db=await versionStore();
+    const copies=await new Promise((resolve,reject)=>{
+      const req=db.transaction('copies').objectStore('copies').index('owner').getAll(owner);
+      req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+    });
+    copies.sort((a,b)=>b.time-a.time);
+    el.innerHTML=`<p class="hint">До 30 последних версий на этом устройстве. Первая за день сохраняется автоматически. При очистке данных браузера локальные копии удаляются.</p>
+      ${planButton('backupNow','Сохранить сейчас','','primary')}
+      ${copies.map((r,i)=>`<div class="list-row"><div class="m"><b>${new Date(r.time).toLocaleString('ru-RU')}</b><div class="fsub">${esc(r.reason)}</div></div><button class="btn small" data-version="${i}">Вернуть</button></div>`).join('')}`;
+    el.onclick=e=>{
+      const i=e.target.dataset.version;
+      if(i!=null&&owner===(remoteId()||'local'))replacePlan(JSON.parse(copies[i].data));
+    };
+  }catch(e){el.textContent='История недоступна. Используйте ручную выгрузку.';}
+}
+async function replacePlan(d){
+  if(!canSave||saving||REMOTE&&isDirty()){toast('Дождитесь сохранения и синхронизации');return;}
+  let next;
+  try{next=normalize(d)[0];compute(next);}catch(e){toast('Ошибка данных в копии');return;}
+  if(!confirm('Заменить план данными копии'+(REMOTE?' и отправить изменения в подключённую таблицу':'')+'? Текущее состояние будет сохранено в истории.'))return;
+  const current=S,version=DATA_VER,owner=remoteId();
+  try{await saveVersion('Перед восстановлением');}catch(e){toast('Не удалось создать копию. Восстановление отменено');return;}
+  if(S!==current||DATA_VER!==version||owner!==remoteId()||saving){toast('План изменился. Повторите восстановление');return;}
+  S=next;UI.section='home';UI.page=null;UI.detail=null;UI.habit=null;UI.forecast=null;
+  closeSheet();persist();flushLocalChanges();saveUI();render();toast('Копия восстановлена');
+}
+function strategyAction({op,id,dream}){
+  const goal=S.goals.find(g=>g.id===id);
+  switch(op){
+    case 'history':backupList();return;
+    case 'backupNow':saveVersion('Вручную').then(backupList).catch(()=>toast('Не удалось сохранить копию'));return;
+    case 'loadPlan':importPlan();return;
+    case 'carDeal':editCarDeal(id);return;
+    case 'dream':editDream(id);return;
+    case 'annual':editGoalPlan(null,id);return;
+    case 'links':editGoalPlan(goal);return;
+    case 'decision':UI.section='goals';UI.page={kind:'goal',id};saveUI();break;
+    case 'assign':{
+      const goals=S.goals.filter(g=>g.status!=='done');
+      if(!goals.length){editGoalPlan(null,id);return;}
+      openSheet('<h2>Выберите цель</h2>'+goals.map(g=>`<button class="list-row" data-act="strategy" data-op="attach" data-id="${esc(g.id)}" data-dream="${esc(id)}">${esc(g.name)}</button>`).join(''));return;
+    }
+    case 'attach':editGoalPlan(goal,dream);return;
+    case 'prevYear':case 'nextYear':UI.planYear=(UI.planYear||TODAY().getFullYear()+1)+(op==='prevYear'?-1:1);break;
+    case 'branch0':case 'branch1':addBranchTask(goal,Number(op.slice(-1)));return;
+    case 'switch0':case 'switch1':choosePath(goal,Number(op.slice(-1)));return;
+    case 'postpone':{
+      const link=goalStrategy(goal);
+      planForm('Новая дата решения',planField('date','Когда вернуться к вопросу',link.date,'date','required'),v=>{
+        if(v.date<=link.date)return 'Выберите более позднюю дату';
+        link.history.push(dRu(todayK())+' · перенос на '+dRu(v.date));link.date=v.date;link.decided=false;persist('strategy');
+      });return;
+    }
+    case 'scenario':closeSheet();UI.section='fin';UI.tab='forecast';UI.page=null;UI.detail=null;UI.forecast=id;saveUI();break;
+    case 'forecast':case 'duplicate':editForecast(id,op==='duplicate');return;
+    case 'asset':editAsset(id);return;
+    case 'credit':editAsset('', 'credit');return;
+    case 'cashEvent':editCashEvent(id);return;
+    case 'snapshot':{
+      const date=todayK(), key='snapshot-'+date;
+      if(planRow(key)&&!confirm('Обновить оценку за сегодня?'))return;
+      putPlan('snapshot',{date,...capitalTotals()},key);persist('strategy');break;
+    }
+    case 'costs':planForm('Расходы в месяц',planField('amount','Базовые расходы, ₽ · 0 для суммы из бюджета',planRow('costs')?.body.amount||0,'number','min="0"'),v=>{
+      putPlan('costs',v,'costs');persist('strategy');
+    });return;
+    case 'remove':{
+      if(planRows('link').some(r=>[r.body.dream,r.body.scenario,r.body.source].includes(id)||r.body.source==='asset:'+id)){toast('Сначала отключите связь в цели');return;}
+      if(!confirm('Удалить запись?'))return;
+      S.strategy=S.strategy.filter(r=>r.id!==id);persist('strategy');closeSheet();break;
+    }
+  }
+  render();
+}
+
+let savedDesign;
+try{ savedDesign=localStorage.getItem('moyplan.design'); }catch(e){}
+applyDesign(savedDesign);
+matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change',designMeta);
 lookApply();
 
 boot();
