@@ -1,5 +1,70 @@
 /* «Сияние». Общие цвета используются и в редакторах, и в отчётах. */
 #rail{display:none}
+.finance-advice{margin:12px 0}
+.finance-advice h3{font-size:16px;margin:0 0 6px}
+.finance-tip{display:flex;width:100%;text-align:left;color:var(--text);align-items:center;justify-content:space-between;gap:12px;background:none;border:0;border-top:1px solid var(--line);padding:12px 0;font:inherit;overflow-wrap:anywhere}
+.finance-tip b{font-size:15px}
+.finance-tip small,.close-entry small{display:block;color:var(--muted);margin-top:3px;font-size:13px}
+.finance-tip>span:last-child{color:var(--accent);font-size:22px}
+.finance-tip:hover b{color:var(--accent)}
+.close-banner .row-between{flex-wrap:wrap;gap:6px}
+.close-entry{display:grid;grid-template-columns:minmax(0,1fr) minmax(95px,35%);align-items:center;gap:8px;border-bottom:1px solid var(--line);padding:8px 0}
+.close-entry label{display:flex;align-items:center;gap:8px;overflow-wrap:anywhere}
+.close-entry input[type=checkbox]{flex:none;width:19px;height:19px;accent-color:var(--accent)}
+.close-entry .inline-in{width:100%;min-width:0;font-size:16px}
+.impact-table{table-layout:fixed;width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
+.impact-table :is(td,th){padding:10px 4px;border-bottom:1px solid var(--line);text-align:right;overflow-wrap:anywhere;white-space:normal}
+.impact-table th:first-child{text-align:left;width:38%;font-weight:500}
+.impact-table td:last-child{font-weight:700}
+#impactResult .plan-path strong{font-size:24px}
+#impactForm :is(select,input){min-width:0;max-width:100%}
+/* Заметки */
+.note-search{margin-bottom:12px}
+.note-search input{min-width:0;font-size:16px}
+[data-design="aurora"] .qa-row.note-search .primary{font-size:15px;min-height:42px}
+.note-search button,.note-head button{white-space:nowrap;flex:none}
+.note-filters,.note-folders{display:flex;align-items:center;gap:8px;overflow-x:auto;padding:2px 0 8px;scrollbar-width:thin}
+.note-filters .chip,.note-folders .nfolder{flex:none;white-space:nowrap}
+.note-filters{gap:5px}
+.note-filters .chip{font-size:13px;padding:8px 9px}
+.note-folders .nfolder{padding:8px 12px;max-width:230px;gap:6px}
+.note-folders{margin-bottom:8px}
+.notes-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:10px}
+.notes-list>.note-row{position:relative;isolation:isolate;border:1px solid var(--line);border-radius:16px;background:var(--surface);min-width:0}
+.notes-list .note-row .note-card{border:0;margin:0;padding:14px 46px 13px 15px;background:none;box-shadow:none;align-self:stretch}
+.notes-list .pin{position:absolute;top:3px;right:5px;margin:0;width:40px;height:40px}
+.note-heading,.notes-list .note-prev{overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden}
+.note-heading{-webkit-line-clamp:2;line-height:1.35;font-size:16px}
+.notes-list .note-prev{-webkit-line-clamp:2;font-size:14px;margin-top:5px}
+.note-meta,.note-meta span{display:flex;align-items:center;gap:6px;min-width:0;overflow-wrap:anywhere}
+.note-meta{margin-top:9px;justify-content:space-between;color:var(--muted);font-size:12px}
+.note-meta svg{width:15px;height:15px;flex:none}
+.note-meta time{white-space:nowrap}
+.notes-list mark{background:#ffe296;color:#3b2a15;border-radius:3px}
+.notes-list>:not(.note-row){grid-column:1/-1}
+.writing-note,.writing-note body{overflow:hidden;overscroll-behavior:none}
+.writing-note body>:is(.top,.bottom,#rail,.alerts,.timerbar){visibility:hidden}
+html.writing-note #view.note-mode{
+  position:fixed;inset:var(--note-top,0px) auto auto var(--note-left,0px);z-index:36;
+  width:var(--note-width,100%);height:var(--note-height,100dvh);max-width:none;
+  margin:0;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  animation:none;overflow:hidden;background:var(--surface)
+}
+.note-editor{height:100%;margin:auto;max-width:820px;display:flex;flex-direction:column}
+.note-head,.note-foot{display:flex;align-items:center;gap:8px;justify-content:space-between;padding:8px 14px;flex:none}
+.note-head{border-bottom:1px solid var(--line)}
+.note-head .back,.note-head .pin{margin:0;padding:0;height:38px}
+.note-head .nf-sel{font-size:16px;min-width:0;flex:1;max-width:210px}
+.note-scroll{overflow:auto;min-height:0;flex:1;overscroll-behavior:contain;overflow-anchor:none;padding:16px clamp(16px,4vw,32px) 0;scroll-padding-block:24px}
+.note-scroll{display:flex;flex-direction:column}
+.note-scroll .note-title{flex:none;font-size:clamp(22px,5vw,28px);font-weight:750;margin-bottom:8px}
+.note-scroll .tbl-host{flex:1 0 auto;display:flex;flex-direction:column}
+.note-scroll .rich{flex:1 0 auto;min-height:140px;font-size:17px;line-height:1.58;resize:none;padding:4px 0 48px}
+.note-foot{padding:10px 0 24px;border-top:1px solid var(--line)}
+.note-editor .note-tools{position:static;flex:none;flex-wrap:nowrap;overflow-x:auto;align-items:center;gap:3px;margin:0;padding:5px 10px;border-bottom:0}
+.note-editor .note-tools button{height:39px;min-width:39px;background:var(--surface-2);font-size:17px}
+.note-editor .note-tools button:active{color:var(--accent);background:var(--accent-soft)}
+@media(max-width:380px){.note-head{gap:4px;padding:6px 8px}.note-head .btn{padding-inline:9px}.note-head .back{font-size:14px}}
 /* Планирование и капитал в обоих вариантах оформления. */
 .plan-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .plan-pair .card{text-align:left;color:var(--text);font:inherit}
@@ -8,6 +73,14 @@
   background:radial-gradient(ellipse at top right,color-mix(in srgb,var(--dream,var(--accent)) 21%,transparent),transparent 74%),var(--surface)
 }
 .dream-card{border-top:3px solid var(--dream)}
+.travel-scroll{overflow:auto;border-radius:16px;background:color-mix(in srgb,var(--s-tasks) 9%,var(--surface))}
+.travel-map{display:block;width:100%;fill:color-mix(in srgb,var(--text) 23%,var(--surface));stroke:var(--surface);stroke-width:1.5}
+.travel-map.zoom{width:max(145%,1050px)}
+.travel-map [data-act]{cursor:pointer}
+.travel-map>path:hover{fill:var(--accent)}
+.travel-map .wish,.map-dot.wish{fill:#b46b05;background:#b46b05}
+.travel-map .been,.map-dot.been{fill:#078567;background:#078567}
+.map-dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:7px}
 .dream-image{width:100%;height:clamp(140px,28vw,240px);object-fit:cover;border-radius:14px;margin-bottom:12px}
 .plan-text{white-space:pre-line;overflow-wrap:anywhere;color:var(--text-2)}
 .plan-path,.plan-compare,.plan-flow{border-radius:16px;border:1px solid var(--line);padding:14px;background:var(--surface-2);margin:10px 0;overflow-wrap:anywhere}
@@ -17,7 +90,7 @@
 .scenario-list b,.plan-path b{font-weight:800}
 .plan-compare span{font-size:14px;font-variant-numeric:tabular-nums}
 .plan-compare small{font-size:13px}
-#planForm :is(input,select,textarea),#planUpload{display:block;width:100%;min-width:0;max-width:100%;color:var(--text)}
+#planForm :is(input:not([type=checkbox]):not([type=radio]),select,textarea),#planUpload{display:block;width:100%;min-width:0;max-width:100%;color:var(--text)}
 #planForm .field label{display:grid;gap:5px;min-width:0}
 #planForm .actions{flex-wrap:wrap}
 #planForm .plan-flow{background:var(--surface);display:grid;gap:9px}

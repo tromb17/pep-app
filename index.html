@@ -906,6 +906,7 @@ body.has-timer{padding-bottom:calc(200px + env(safe-area-inset-bottom))}
 <div class="alerts" id="alerts" aria-live="polite"></div>
 <div class="timerbar" id="timerBar" hidden></div>
 
+<script src="world.js"></script>
 <script>
 'use strict';
 /* Стартовое наполнение: пустой план с текущего месяца. Свои данные живут в Google Таблице, в страницу они не зашиваются. */
@@ -1000,7 +1001,49 @@ function exIncome(p,q,qtyAt,qty,nowK){
   return out;
 }
 
-function compute(st,now){
+// Each revision holds the schedule before its exclusive cutoff. Facts keep the same item ID.
+function itemHistory(st,id){
+  return st.strategy?.find(r=>r.id==='itemPlan-'+id)?.body.revisions||[];
+}
+function rememberItemPlan(it,next,cutoff){
+  const schedule=({amount,period,start,end})=>({amount:numOr(amount,null),period:numOr(period,0),start:start||'',end:end||''});
+  const old=schedule(it);
+  if(JSON.stringify(old)===JSON.stringify(schedule(next)))return;
+  const revisions=itemHistory(S,it.id);
+  if(revisions.some(r=>r.until>=cutoff))return;
+  putPlan('itemPlan',{revisions:[...revisions,{until:cutoff,...old}]},'itemPlan-'+it.id);
+}
+function itemPlanValue(st,it,rule,m){
+  const start=mIdx(rule.start),end=mIdx(rule.end),period=Math.round(numOr(rule.period,0));
+  const amount=numOr(rule.amount,null);
+  if(amount==null||start==null||m<start||(end!=null&&m>end)||!TYPE_CAT[it.type])return 0;
+  if(period<=0)return m===start?amount:0;
+  return (m-start)%period===0?scheduledAmount(st,it.id,m,amount):0;
+}
+function spendingAverage(st,curM,span,facts=mapFacts(st.facts,'item')){
+  const months=Array.from({length:span},(_,i)=>curM-span+i);
+  const rows=[];
+  for(const it of st.items){
+    if(TYPE_CAT[it.type]!=='exp'||+it.period<=0)continue;
+    const history=itemHistory(st,it.id);
+    const samples=[];
+    for(const m of months){
+      const value=facts[it.id]?.[mKey(m)],rule=history.find(r=>m<r.until)||it;
+      if(value==null||!(+rule.period>0))continue;
+      samples.push({value,plan:itemPlanValue(st,it,rule,m)});
+    }
+    const entered=samples.length;
+    if(!entered)continue;
+    const mean=k=>samples.reduce((s,x)=>s+x[k],0)/entered;
+    const fact=mean('value'),plan=mean('plan'),over=samples.filter(x=>x.value>x.plan+0.005).length;
+    const active=+it.period===1&&mIdx(it.start)!=null&&mIdx(it.start)<=curM&&(!it.end||mIdx(it.end)>=curM);
+    const current=itemPlanValue(st,it,it,curM);
+    const regular=active&&over>=2&&over>entered/2&&fact>current+0.005;
+    rows.push({it,fact,plan,entered,over,current,active,regular});
+  }
+  return {span,months,rows};
+}
+function compute(st,now,span=3){
   now=now||new Date();
   const curM=now.getFullYear()*12+now.getMonth(), nowK=dkey(new Date(now.getFullYear(),now.getMonth(),now.getDate()));
   const p0=mIdx(st.settings.periodStart), N=Math.max(1,Math.min(240,Math.max(Math.round(numOr(st.settings.months,12)),(now.getFullYear()+1)*12+11-p0+1)));
@@ -1008,18 +1051,11 @@ function compute(st,now){
   const keys=months.map(mKey);
   const colDates=months.map(m=>new Date(Math.floor(m/12),m%12,1));
   const coef={inc:1,exp:1,sav:1};
-
-  // Календарь + Факт: план по статье с коэффициентом сценария; факт, если введён, заменяет план
+  // Введённый факт заменяет план только в расчёте остатка.
   const factMap=mapFacts(st.facts,'item');
   const rows=st.items.map(it=>{
-    const H=mIdx(it.start), I=mIdx(it.end), per=Math.round(numOr(it.period,0)), amt=numOr(it.amount,null), cat=TYPE_CAT[it.type];
-    const K=(amt==null||!cat)?null:amt*coef[cat];
-    const plan=months.map(m=>{
-      if(K==null||H==null||m<H) return 0;
-      if(I!=null&&m>I) return 0;
-      if(per<=0) return m===H?K:0;
-      return ((m-H)%per===0)?scheduledAmount(st,it.id,m,K):0;
-    });
+    const history=itemHistory(st,it.id);
+    const plan=months.map(m=>itemPlanValue(st,it,history.find(r=>m<r.until)||it,m));
     const fm=factMap[it.id]||{};
     const fact=keys.map(k=>k in fm?fm[k]:null);
     const used=plan.map((p,j)=>fact[j]!=null?fact[j]:p);
@@ -1168,14 +1204,7 @@ function compute(st,now){
   if(funds.some(x=>x.f.kind==='save')) B.savings=B.savings.map((v,j)=>v+funds.reduce((s,x)=>s+(x.f.kind==='save'?x.balance[j]:0),0));
   for(const k of ['cum','savCum','capital','savings']) T[k]=B[k][B[k].length-1]||0;
 
-  // Средние траты к плану — по месяцам, где введён факт (и которые уже наступили)
-  const factMonths=new Set(Object.values(factMap).flatMap(o=>Object.keys(o)));
-  const tracked=months.map((_,j)=>j).filter(j=>months[j]<=curM&&factMonths.has(keys[j]));
-  // разовые статьи (периодичность 0) в среднем за месяц только искажают картину — не берём
-  const avgRows=tracked.length?rows.filter(r=>TYPE_CAT[r.it.type]==='exp'&&Math.round(numOr(r.it.period,0))>0).map(r=>{
-    const n=tracked.length;
-    return {it:r.it,plan:tracked.reduce((s,j)=>s+r.plan[j],0)/n,fact:tracked.reduce((s,j)=>s+r.used[j],0)/n,entered:tracked.filter(j=>r.fact[j]!=null).length};
-  }).filter(x=>Math.round(x.plan)||Math.round(x.fact)):[];
+  const avg=spendingAverage(st,curM,span,factMap);
 
   // Финансовая цель
   const g=st.goal||{}, gS=parseD(g.start), gD=parseD(g.date), target=numOr(g.target,0);
@@ -1186,7 +1215,7 @@ function compute(st,now){
     return {key,plan:pace,fact:fv,cum:gc,left:Math.max(target-gc,0),pct:target?gc/target:0}; });
   const goal={target,pace,n:gN,saved:gc,left:Math.max(target-gc,0),pct:target?Math.min(1,gc/target):0,rows:goalRows};
 
-  return {curM,months,keys,rows,ins,gifts,pos,groups,B,P,T,coef,goal,avg:{tracked,rows:avgRows},al,funds};
+  return {curM,months,keys,rows,ins,gifts,pos,groups,B,P,T,coef,goal,avg,al,funds};
 }
 
 /* Привычки: серии, проценты выполнения, недели */
@@ -1311,7 +1340,7 @@ const QH='<button class="qh" data-act="qh" aria-label="Пояснение" aria-
 /* Справка о разделе — «?» рядом с названием. Ключ: раздел или «fin.вкладка». */
 const HELP={
   'fin.summary':['Сводка — общая картина плана: сколько остаётся каждый месяц (прибыль), накопленный остаток, средние траты против плана и прогресс цели.','Где введён факт — считается по факту, где нет — по плану.'],
-  'fin.month':['Месяц — здесь вносится факт: сколько реально получили и потратили по каждой статье.','Нажмите на сумму статьи — откроется список записей: видно, что уже внесено, можно добавить чек или удалить ошибочный.','«В среднем» — средний факт за месяцы, где он введён. Расходы — вместе с резервами (страховки, подарки).'],
+  'fin.month':['Месяц — здесь вносится факт: сколько реально получили и потратили по каждой статье.','Нажмите на сумму статьи — откроется список записей: видно, что уже внесено, можно добавить чек или удалить ошибочный.','«В среднем» учитывает только факты по регулярным статьям за завершённые месяцы. Период выбирается в сводке.'],
   'fin.items':['Статьи — плановые доходы и расходы: сумма, как часто и с какого месяца. Из них строится план на весь период.'],
   'fin.balance':['Баланс по месяцам: доходы, расходы, накопления и сколько остаётся. Нажмите на месяц — подробности.'],
   'fin.funds':['Фонды — с доходов откладывается процент: на инвестиции, хотелки, подарки. Видно, сколько отложено и сколько потрачено из каждого фонда.','У каждого фонда свои источники: «откуда» под названием — все доходы или только выбранные (например, только ваша зарплата).','Нажмите на фонд — откроются подробности: траты, привязанные статьи, у фонда «Подарки» — список подарков.','Ниже — резервы: крупные платежи, на которые копите заранее (страховка, налог и т. п.). Сумма платежа делится на месяцы до даты платежа. Заплатили — «Платёж совершён»: регулярный платёж переедет на следующую дату, накопление начнётся заново.'],
@@ -1359,7 +1388,7 @@ const SECTIONS=[
   {id:'dash',title:'Панель',tabs:[['tiles','Обзор'],['wheel','Колесо'],['trends','Тренды']]},
   {id:'fin',title:'Финансы',tabs:FIN_TABS},
   {id:'habits',title:'Привычки'},
-  {id:'goals',title:'Цели',tabs:[['active','Активные'],['horizon','Большие цели'],['year','План на год'],['done','Достигнутые']]},
+  {id:'goals',title:'Цели',tabs:[['active','Активные'],['horizon','Большие цели'],['world','Карта путешествий'],['year','План на год'],['done','Достигнутые']]},
   {id:'pay',title:'Платежи',tabs:[['upcoming','Ближайшие'],['month','Календарь'],['all','Все платежи']]},
   {id:'bdays',title:'Люди'},
   {id:'train',title:'Тренировки',tabs:[['home','Тренировка'],['routines','Программы'],['library','Упражнения'],['history','История']]},
@@ -1782,12 +1811,12 @@ const fmtN=v=>String(Math.round(numOr(v,0)*10)/10).replace('.',',');
 const CH={};
 const UI={section:'home',tab:'summary',month:null,showAll:false,detail:null,balMode:'cards',balOpen:[],avgAll:false,hview:'today',habit:null,hcal:null,
   sub:{dash:'tiles',tasks:'today',train:'home',goals:'active',books:'reading',movies:'watching',pay:'upcoming',food:'diary'},page:null,qaDue:'today',foodDate:null,noteQ:'',pickTarget:null};
-try{ const u=JSON.parse(localStorage.getItem(UI_KEY)||'{}'); for(const k of ['section','tab','balMode','hview']) if(u[k]) UI[k]=u[k]; if(u.sub) Object.assign(UI.sub,u.sub); }catch(e){}
+try{ const u=JSON.parse(localStorage.getItem(UI_KEY)||'{}'); for(const k of ['section','tab','balMode','hview','avgSpan']) if(u[k]) UI[k]=u[k]; if(u.sub) Object.assign(UI.sub,u.sub); }catch(e){}
 if(UI.tab==='scen') UI.tab='summary';
 if(UI.tab==='reserves') UI.tab='funds'; if(UI.tab==='long') UI.tab='invest';
 // приложение открывается на главном экране (вкладки внутри разделов запоминаются)
 UI.section='home';
-const saveUI=()=>{ try{ localStorage.setItem(UI_KEY,JSON.stringify({section:UI.section,tab:UI.tab,balMode:UI.balMode,hview:UI.hview,sub:UI.sub})); }catch(e){} };
+const saveUI=()=>{ try{ localStorage.setItem(UI_KEY,JSON.stringify({section:UI.section,tab:UI.tab,balMode:UI.balMode,hview:UI.hview,avgSpan:UI.avgSpan,sub:UI.sub})); }catch(e){} };
 
 /* Перевод данных в текущий формат. Возвращает [данные, был ли перевод формата]. */
 function normalize(d){
@@ -2366,7 +2395,7 @@ function prepare(){
   for(const k in CH) delete CH[k];
   const day=todayK(), nav=NAV; NAV=false; if(nav&&PREP.s===S&&PREP.v===DATA_VER&&PREP.d===day&&C) return;
   PREP.s=S; PREP.v=DATA_VER; PREP.d=day;
-  C=compute(S);
+  C=compute(S,undefined,[3,6,12].includes(UI.avgSpan)?UI.avgSpan:3);
   // HL — дни, когда привычка выполнена; HV — введённые количества (для привычек «сколько сделал»)
   HL={}; HV={}; const hb={}; S.habits.forEach(h=>{ HL[h.id]=new Set(); HV[h.id]=new Map(); hb[h.id]=h; });
   S.habitLog.forEach(l=>{ const h=hb[l.habit]; if(!h) return;
@@ -2404,6 +2433,10 @@ function render(){
   sub.classList.toggle('task-tabs',UI.section==='tasks'&&!UI.page);
   const keep={}; for(const id of KEEP_IN){ const e=document.getElementById(id); if(e&&e.value) keep[id]=e.value; }
   $view.innerHTML=viewHtml();
+  const writing=!!$view.querySelector('.note-editor');
+  $view.classList.toggle('note-mode',writing);
+  document.documentElement.classList.toggle('writing-note',writing);
+  if(writing)fitNoteViewport();
   cashReadout();
   const pk=UI.section+'|'+(UI.page?UI.page.kind+(UI.page.id||''):'')+'|'+(UI.detail?UI.detail.kind+UI.detail.id:'')+'|'+UI.habit;
   if(render.pk&&pk!==render.pk&&!$view.classList.contains('tab-in-l')&&!$view.classList.contains('tab-in-r')){ $view.classList.remove('v-in'); void $view.offsetWidth; $view.classList.add('v-in'); }
@@ -2519,6 +2552,121 @@ function recorded(j){
   }
   return out;
 }
+// Сверка по фактам статей. Перенос остатка не создаёт новую операцию.
+function closingRows(j){
+  const skip=new Set(planRow('transfers')?.body.ids||[]);
+  return C.rows.filter(r=>!skip.has(r.it.id)&&TYPE_CAT[r.it.type]&&(r.plan[j]||r.fact[j]!=null))
+    .map(r=>({id:r.it.id,name:r.it.name,cat:TYPE_CAT[r.it.type],plan:r2(r.plan[j]),fact:r.fact[j]==null?null:r2(r.fact[j])}));
+}
+function closingSignature(rows){
+  return JSON.stringify(rows.map(r=>[r.id,r.cat,r.plan,r.fact]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))));
+}
+function closingState(j){
+  const key=C.keys[j],rows=closingRows(j),saved=planRow('close-'+key)?.body;
+  const previous=planRow('close-'+mKey(C.months[j]-1))?.body;
+  const priorIndex=C.months.indexOf(C.months[j]-1);
+  const priorChanged=previous&&priorIndex>=0&&previous.signature!==closingSignature(closingRows(priorIndex));
+  const carry=previous?.carry&&!previous.reopened&&!priorChanged?previous.balance:null;
+  const changed=!!saved&&(saved.signature!==closingSignature(rows)||saved.carried!=null&&saved.carried!==carry);
+  return {key,rows,saved,carry,changed,closed:!!saved&&!saved.reopened&&!changed};
+}
+function closingTotals(rows,opening){
+  const sums={inc:0,exp:0,sav:0,planned:0,missing:0};
+  for(const r of rows){
+    if(r.cat==='exp')sums.planned+=r.plan;
+    if(r.fact==null)sums.missing++;else sums[r.cat]+=r.fact;
+  }
+  sums.free=r2(sums.inc-sums.exp-sums.sav);
+  sums.expected=r2(opening+sums.free);
+  return sums;
+}
+function monthNetChange(key){
+  const pts={...planRow('net-track')?.body.points};
+  for(const {body:x} of planRows('snapshot'))pts[x.date]??=x.net;
+  const last=k=>Object.keys(pts).filter(d=>d.startsWith(k+'-')).sort().at(-1);
+  const a=last(mKey(mIdx(key)-1)),b=last(key);
+  return a&&b?{a,b,delta:r2(pts[b]-pts[a])}:null;
+}
+function closingBanner(j){
+  if(j<0||C.months[j]>C.curM)return '';
+  const {key,saved,closed,changed,carry}=closingState(j);
+  return `<section class="card close-banner"><div class="row-between"><b>${closed?'Месяц закрыт':changed?'Итог изменился':'Сверка месяца'}</b>
+    ${planButton('monthClose',closed?'Посмотреть итог':changed?'Пересмотреть':'Закрыть месяц',key)}</div>
+    ${closed?`<div class="fsub">Остаток ${rub(saved.balance)} · отложено ${rub(saved.sav)}${saved.carry?' · остаток перенесён':''}</div>`:
+      carry!=null?`<div class="fsub">Из прошлого месяца · ${rub(carry)}</div>`:''}</section>`;
+}
+function reviewMonth(key){
+  const j=C.keys.indexOf(key);
+  if(j<0||C.months[j]>C.curM)return;
+  const {rows,saved,closed,changed,carry}=closingState(j),version=DATA_VER;
+  const missing=rows.filter(r=>r.fact==null);
+  const title=monthTitle(C.months[j]),delta=monthNetChange(key);
+  const line=(label,value)=>`<div class="ro"><span>${esc(label)}</span><b>${rub(value)}</b></div>`;
+  function report(data,start,actual){
+    const t=closingTotals(data,start),difference=actual==null?0:r2(actual-t.expected);
+    const over=data.filter(r=>r.cat==='exp'&&r.fact>r.plan);
+    return `<div class="plan-path">${t.missing?`<b>Предварительно · без факта ${t.missing}</b>`:''}
+      ${line('Доходы',t.inc)}${line('Расходы',t.exp)}${line('Отложено по статьям',t.sav)}${line('Свободно за месяц',t.free)}
+      ${line('Остаток по расчёту',t.expected)}${actual==null?'':line('Разница со сверкой',difference)}
+      ${difference?'<small>Для переноса возьмём фактический остаток. Разница не записывается в доходы или расходы.</small>':''}</div>
+      ${over.length?`<details open><summary>Сверх плана · ${over.length}</summary>${over.map(r=>line(r.name,r.fact-r.plan)).join('')}</details>`:''}
+      <p class="hint">${delta?'Изменение капитала по оценкам с '+dRu(delta.a)+' по '+dRu(delta.b)+' · '+rub(delta.delta):'Для динамики капитала нужны оценки за этот и предыдущий месяцы.'}</p>`;
+  }
+  if(closed){
+    openSheet(`<h2>${title} · закрыт</h2>${line('На начало',saved.opening)}${report(rows,saved.opening,saved.actual)}
+      ${line(saved.carry?'Перенос в следующий месяц':'Итоговый остаток',saved.balance)}
+      <p class="hint">Повторное открытие сохранит внесённые факты и отменит перенос до новой сверки.</p>
+      <div class="actions">${planButton('reopenMonth','Открыть заново',key)}<span class="sp"></span><button class="btn primary" data-act="sheetClose">Готово</button></div>`);
+    return;
+  }
+  const opening=carry??(saved?.carried==null?saved?.opening:0)??0;
+  const labels={inc:'Доход',exp:'Расход',sav:'Накопление'};
+  const fields=`<p class="hint">Считаем только статьи с фактом, без переводов между своими счетами. Введите остатки без отложенных денег. Взносы в фонды и инвестиции отдельно не вычитаются.</p>
+    ${changed?`<p class="neg">После сверки данные изменились. Прежний остаток ${rub(saved.balance)}.</p>`:''}
+    ${missing.length?`<h3>Без факта · ${missing.length}</h3><div class="actions"><button type="button" class="btn small" id="checkMissing">Выбрать все</button><button type="button" class="btn small" id="fillPlanned">По плану</button><button type="button" class="btn small" id="fillZero">Нули</button></div>
+    <p class="hint">Отметьте нужные статьи и выберите сумму или впишите её вручную. Записи появятся только после закрытия.</p>
+    ${missing.map((r,i)=>`<div class="close-entry"><label><input type="checkbox" data-pick="${i}"><span>${esc(r.name)}<small class="fsub">${labels[r.cat]} · ${rub(r.plan)}</small></span></label>
+      <input class="inline-in" type="number" step="any" inputmode="decimal" required name="missing${i}" aria-label="Факт · ${esc(r.name)}" placeholder="Факт"></div>`).join('')}`:'<b>Все плановые статьи заполнены</b>'}
+    ${planField('opening',carry!=null?'Перенесено с прошлого месяца, ₽':'На начало месяца, ₽',opening,'number','required')}
+    ${planField('actual','Фактический остаток на конец, ₽',saved?.actual??'','number','placeholder="Если пусто, возьмём расчёт"')}
+    <div id="closeReport" aria-live="polite"></div>
+    <label class="chk"><input type="checkbox" id="carryBalance" ${saved?.carry===false?'':'checked'}>Перенести остаток в сверку следующего месяца</label>`;
+  const form=planForm(title+' · сверка',fields,v=>{
+    if(version!==DATA_VER)return 'Данные изменились. Откройте сверку заново';
+    const data=draft(),t=closingTotals(data,v.opening);
+    if(t.missing)return 'Заполните пропуски';
+    if(C.months[j]===C.curM&&!confirm('Текущий месяц ещё не завершён. Закрыть его сейчас?'))return 'Сверка остаётся открытой';
+    const actual=actualValue();
+    try{
+      factWhen=key===todayK().slice(0,7)?new Date():addDays(addMonthsKD(parseD(key+'-01'),1),-1);
+      for(const r of data)if(drafts.has(r.id))setListFact(S.facts,'item',r.id,key,String(r.fact));
+    }finally{factWhen=null;}
+    putPlan('monthClose',{...t,opening:v.opening,actual,balance:actual??t.expected,carry:form.querySelector('#carryBalance').checked,
+      carried:carry===v.opening?carry:null,signature:closingSignature(data),date:todayK()},'close-'+key);
+    persist('facts','strategy');toast('Месяц закрыт');
+  });
+  form.querySelector('[type=submit]').textContent='Закрыть месяц';
+  const drafts=new Map(missing.map((r,i)=>[r.id,form.elements['missing'+i]]));
+  const actualValue=()=>form.elements.actual.value===''?null:r2(+form.elements.actual.value);
+  function draft(){return rows.map(r=>{
+    const field=drafts.get(r.id);
+    return field&&field.value!==''?{...r,fact:r2(+field.value)}:r;
+  });}
+  function update(){form.querySelector('#closeReport').innerHTML=report(draft(),+form.elements.opening.value,actualValue());}
+  if(missing.length){
+    const checks=[...form.querySelectorAll('[data-pick]')];
+    form.querySelector('#checkMissing').onclick=()=>{const all=checks.every(x=>x.checked);checks.forEach(x=>x.checked=!all);};
+    function fill(zero){
+      const selected=checks.filter(x=>x.checked);
+      if(!selected.length)return toast('Отметьте статьи');
+      for(const x of selected){const r=missing[x.dataset.pick];drafts.get(r.id).value=zero?0:r.plan;x.checked=false;}
+      update();
+    }
+    form.querySelector('#fillZero').onclick=()=>fill(true);
+    form.querySelector('#fillPlanned').onclick=()=>fill(false);
+  }
+  form.oninput=update;update();
+}
 function flowHero(j){
   const a=recorded(j),b=C.B,mode=UI.moneyMode||'actual',source=mode==='plan'?C.P:b;
   const unfilled=C.rows.filter(r=>TYPE_CAT[r.it.type]==='inc'&&r.plan[j]>0&&r.fact[j]==null);
@@ -2559,6 +2707,60 @@ function operationList(j){
     return head+`<button class="list-row" data-act="factOpen" data-key="${esc(x.it.id+'|'+C.keys[j])}"><div class="m">${esc(x.it.name)}</div><b class="num ${x.cat==='inc'?'pos':''}">${x.cat==='inc'?'+':'−'}${rub(x.value)}</b></button>`;
   }).join('')||'<p class="hint">Добавьте первый доход или расход этого месяца.</p>'}</section>`;
 }
+// Подсказки используют только текущие данные планера.
+function moneyAdvice(compact=false){
+  const tips=[],j=C.months.indexOf(C.curM),prev=C.months.indexOf(C.curM-1);
+  const add=(op,id,title,detail)=>tips.push(`<button class="finance-tip" data-act="strategy" data-op="${op}" data-id="${esc(id)}"><span><b>${esc(title)}</b><small>${esc(detail)}</small></span><span aria-hidden="true">›</span></button>`);
+  if(prev>=0){
+    const p=closingState(prev);
+    if(!p.closed&&(p.rows.length||p.saved)){
+      const missing=p.rows.filter(r=>r.fact==null).length;
+      add('monthClose',p.key,(p.changed?'Пересмотреть итог · ':'Сверить · ')+monthTitle(C.curM-1),
+        missing?'Без факта '+missing+' из '+p.rows.length+' статей':'Все суммы внесены. Проверьте остаток.');
+    }
+  }
+  if(j>=0&&C.B.free[j]<0)add('reviewBudget',C.keys[j],'По бюджету не хватает '+rub(-C.B.free[j]),'С учётом плановых сумм там, где ещё нет факта.');
+  const regular=C.avg.rows.filter(r=>r.regular).sort((a,b)=>b.fact-b.current-(a.fact-a.current));
+  if(regular.length){
+    const r=regular[0];
+    add('reviewAverage','',r.it.name+' · в среднем на '+rub(r.fact-r.current)+' выше плана',
+      'Превышение в '+r.over+' из '+r.entered+' заполненных мес. за последние '+C.avg.span+' мес.'+(regular.length>1?' Ещё статей с превышением — '+(regular.length-1)+'.':''));
+  }
+  const home=planRows('forecast').find(r=>r.body.homeGoal&&mIdx(r.body.end)>=C.curM&&!validateScenario(r.body))
+    ||planRows('forecast').find(r=>r.body.housing==='build'&&mIdx(r.body.end)>=C.curM&&!validateScenario(r.body));
+  if(home){
+    const preview=home.body.housing==='build',p=preview?mortgageVariant(home.body):home.body;
+    const r=projectPlan(p),gap=r.final.down+p.reserve-r.final.balance;
+    const months=mIdx(p.end)-Math.max(C.curM,mIdx(p.start))+1;
+    const label=(preview?'Вариант с ипотекой · ':'')+home.body.name;
+    const target=preview?'mortgage-'+home.id:home.id;
+    if(regular.length&&p.landFrom){
+      const base=+p.avgMonths?projectPlan({...p,avgMonths:0}):r;
+      const adjusted=+p.avgMonths?r:projectPlan({...p,avgMonths:C.avg.span});
+      if(base.land&&(!adjusted.land||adjusted.land.date>base.land.date)){
+        add('impact',target,'Перерасход может сдвинуть покупку земли',
+          label+' · без поправки '+base.land.date+', по среднему за '+(+p.avgMonths||C.avg.span)+' мес. '+(adjusted.land?.date||'не хватает до конца расчёта')+'.');
+      }
+    }
+    if(p.landFrom&&!r.land)add('impact',target,'Участок не помещается в бюджет',label+' · до '+p.end+' не набирается сумма с запасом на покупку земли.');
+    else if(gap>0.005)add('impact',target,'На взнос с резервом не хватает '+rub(gap),
+      label+' · к '+p.end+'. Ориентир +'+rub(Math.ceil(gap/months))+' в месяц при равном делении без процентов.');
+    else if(r.firstGap)add('impact',target,'Первый дефицит · '+r.firstGap,label+' · проверьте промежуточные платежи.');
+    else add('impact',target,'Сверх взноса и резерва · '+rub(-gap),label+' · к '+p.end+'. Проверьте влияние новой покупки.');
+  }
+  if(prev>=0){
+    const p=closingState(prev);
+    if(p.closed&&p.saved.planned>p.saved.exp)add('monthClose',p.key,'Расходы ниже плана на '+rub(p.saved.planned-p.saved.exp),monthTitle(C.curM-1)+' · по закрытым статьям.');
+  }
+  if(j>=0){
+    const over=closingRows(j).filter(r=>r.cat==='exp'&&r.fact>r.plan&&r.fact!=null&&!regular.some(x=>x.it.id===r.id)).sort((a,b)=>b.fact-b.plan-(a.fact-a.plan))[0];
+    if(over)add('reviewBudget',C.keys[j],over.name+' · сверх плана '+rub(over.fact-over.plan),'Уже потрачено '+rub(over.fact)+' при плане '+rub(over.plan)+'.');
+  }
+  if(!tips.length&&compact)return '';
+  return `<div class="finance-advice"><h3>На что обратить внимание</h3>
+    ${tips.slice(0,compact?3:tips.length).join('')||'<p class="hint">Пока нет предупреждений. Для проверки регулярных превышений нужны факты за завершённые месяцы.</p>'}
+    ${compact&&tips.length>3?'<button class="more" data-act="goto" data-sec="fin" data-tab="summary">Все подсказки ›</button>':''}</div>`;
+}
 function viewSummary(){
   const B=C.B,T=C.T,ms=C.months;
   let mi=0; B.free.forEach((v,j)=>{ if(v<B.free[mi]) mi=j; });
@@ -2569,6 +2771,7 @@ function viewSummary(){
   return `${S.items.length?'':firstStep('fin','Начните с плана','Добавьте в «Статьи» доходы и обычные расходы — приложение посчитает, сколько остаётся каждый месяц.',`<button class="btn small" data-act="tab" data-id="items">Открыть «Статьи»</button>`)}
   ${monthBar(selMonth())}${financeActions()}
   <div class="money-grid">${flowHero(jj)}${budgetOverview(jj)}${spendReview(jj)}${flowHistory(jj)}</div>
+  <section class="card">${moneyAdvice()}${planButton('impact','Влияние покупки на цели','','primary')}</section>
   ${financeShortcuts()}
   <section class="card"><h3>Прогноз по бюджету</h3>${capAt()}</section>
   <h3 class="money-heading">Весь период плана</h3>
@@ -2623,8 +2826,15 @@ function incYear(){ const B=C.B, ms=C.months, years=[...new Set(ms.map(m=>Math.f
     <div class="fsub" style="margin-top:6px">${fm?'по факту — '+fm+' '+plural(fm,'месяц','месяца','месяцев')+', остальное по плану':'пока по плану — факт доходов не введён'}</div></section>`; }
 function avgCard(){
   const a=C.avg;
-  if(!a.tracked.length) return `<section class="card"><h3>Средние траты к плану</h3><p class="hint">Появится, когда введёте факт хотя бы за один месяц.</p></section>`;
-  const span=a.tracked.map(j=>MS[C.months[j]%12]).join(', ')+' '+Math.floor(C.months[a.tracked[a.tracked.length-1]]/12);
+  const span=monthShort(a.months[0])+' – '+monthShort(a.months.at(-1));
+  const excess=averageExtra(a,C.curM);
+  const intro=`<section class="card"><h3>Средние траты к плану</h3>
+    <div class="actions">${[3,6,12].map(n=>`<button class="btn small ${n===a.span?'primary':''}" data-act="avgSpan" data-n="${n}">${n} мес.</button>`).join('')}</div>
+    <p class="hint">${span} · только завершённые месяцы с фактом по каждой статье. Ноль учитывается, пропуск и разовые статьи — нет. Суммы групп складываются из средних по статьям.</p>
+    ${excess>0?`<div class="plan-path"><b>Регулярный перерасход · +${rub(excess)} в месяц</b>
+      <p>За год при тех же расходах +${rub(excess*12)}. В «Что, если?» можно включить эту поправку.</p></div>`:''}
+    <p class="fsub">Предупреждение для ежемесячных статей, если превышен план больше чем в половине заполненных месяцев, минимум дважды, и среднее выше текущего плана.</p>`;
+  if(!a.rows.length)return intro+'<p class="hint">Внесите факт за прошедшие месяцы в разделе «Месяц».</p></section>';
   const byType=TYPES.filter(t=>TYPE_CAT[t]==='exp').map(t=>{ const rs=a.rows.filter(r=>r.it.type===t); return [t,rs.reduce((s,r)=>s+r.plan,0),rs.reduce((s,r)=>s+r.fact,0)]; }).filter(x=>Math.round(x[1])||Math.round(x[2]));
   const rows=a.rows.slice().sort((x,y)=>(y.fact-y.plan)-(x.fact-x.plan));
   const shown=UI.avgAll?rows:rows.slice(0,8);
@@ -2632,8 +2842,9 @@ function avgCard(){
     const diff=!Math.round(r.plan)?'<span class="neg">без плана</span>':Math.abs(d)<0.5?'точно по плану':`<span class="${over?'neg':'pos'}">${over?'+':'−'}${fmt(Math.abs(d))} (${over?'+':'−'}${Math.round(Math.abs(d)/r.plan*100)}%)</span>`;
     return `<div class="avg"><div class="row-between"><span class="fname">${esc(r.it.name)}</span><span class="num"><b>${fmt(r.fact)}</b> <small>/ ${fmt(r.plan)}</small></span></div>
       <div class="bullet"><i class="${over?'over':''}" style="width:${(r.fact/max*100).toFixed(1)}%"></i>${Math.round(r.plan)?`<b style="left:${(r.plan/max*100).toFixed(1)}%"></b>`:''}</div>
-      <div class="fsub">${diff}${r.entered<a.tracked.length?` · факт введён за ${r.entered} из ${a.tracked.length} мес.`:''}</div></div>`; };
-  return `<section class="card"><h3>Средние траты к плану${QH}</h3><p class="hint qtip" hidden>В среднем за месяц: ${span}. Где факт за месяц не введён, берётся план. Разовые статьи не учитываются.</p>
+      <div class="fsub">${diff} · заполнено ${r.entered} из ${a.span} мес.${r.regular?`<br><b class="neg">Регулярное превышение · ${r.over} мес.</b>`:''}</div>
+      ${r.active&&r.fact>=0&&Math.abs(r.current-r.fact)>=.005?`<button class="btn small" data-act="acceptAvg" data-id="${esc(r.it.id)}">Принять среднее за план · ${rub(r.fact)}</button>`:''}</div>`; };
+  return intro+`
     <div class="typesum num"><span class="h">Группа</span><span class="h">факт</span><span class="h">план</span>
     ${byType.map(([t,p,f])=>`<span>${TYPE_PLURAL[t]}</span><b class="${f>p+0.5?'neg':''}">${fmt(f)}</b><span>${fmt(p)}</span>`).join('')}</div>
     <div class="legend"><span><i style="--c:var(--pos-bar)"></i>в пределах плана</span><span><i style="--c:var(--neg-bar)"></i>больше плана</span><span><i class="tick" style="--c:var(--text)"></i>план</span></div>
@@ -2642,8 +2853,30 @@ function avgCard(){
 }
 
 /* ---- Месяц ---- */
-// среднее по месяцам с введённым фактом (как в «Средних тратах»)
-function avgOver(arr){ const tr=C.avg.tracked; return tr.length?tr.reduce((s,j)=>s+numOr(arr[j],0),0)/tr.length:null; }
+function avgOver(type){
+  const rows=C.avg.rows.filter(r=>!type||r.it.type===type);
+  return rows.length?rows.reduce((s,r)=>s+r.fact,0):null;
+}
+function averageExtra(avg,m,p={},actual=false){
+  const excluded=new Set([p.replaceItem,...(p.carItems||[])]);
+  if(p.buy)for(const id of planRow('car-deal')?.body.items||[])excluded.add(id);
+  return avg.rows.reduce((sum,r)=>{
+    if(!r.regular||excluded.has(r.it.id)||r.it.fund&&C.al?.fundIds.has(r.it.fund)&&m>=C.al.start)return sum;
+    if(r.it.end&&m>mIdx(r.it.end))return sum;
+    if(planRows('asset').some(a=>a.body.schedule?.item===r.it.id))return sum;
+    const j=actual?C.months.indexOf(m):-1;
+    const recorded=j<0?null:C.rows.find(x=>x.it===r.it)?.fact[j];
+    return sum+(recorded==null?r.fact-r.current:Math.max(0,r.fact-Math.max(r.current,recorded)));
+  },0);
+}
+function acceptAverage(id){
+  const r=C.avg.rows.find(x=>x.it.id===id);
+  if(!r?.active||r.fact<0)return;
+  const amount=r2(r.fact);
+  if(!confirm('«'+r.it.name+'» · изменить план с '+rub(r.current)+' на '+rub(amount)+' с текущего месяца? Учтено месяцев: '+r.entered+'.'))return;
+  rememberItemPlan(r.it,{...r.it,amount},mIdx(todayK()));
+  r.it.amount=amount;persist('items','strategy');render();toast('Новый план сохранён');
+}
 
 function monthlyDesk(j){
   const a=recorded(j),amount=a.inc-a.exp;
@@ -2652,11 +2885,11 @@ function monthlyDesk(j){
     <div><div class="fsub">Разница по факту</div><div class="hero-n num ${amount<0?'neg':'pos'}">${rub(amount)}</div></div>
     <button data-act="moneyGroup" data-id="missing"><b>${pending.length} из ${planned.length}</b><span>Без факта ›</span></button>
     <div class="wallet-pair"><span>Доходы <b class="pos">${rub(a.inc)}</b></span><span>Расходы <b>${rub(a.exp)}</b></span></div>
-    <div class="fsub">${avgOver(C.B.exp)!=null?'Расходы в среднем '+rub(avgOver(C.B.exp))+' · ':''}план на месяц ${rub(C.P.exp[j])}</div></section>`;
+    <div class="fsub">${avgOver()!=null?'По статьям в среднем '+rub(avgOver())+' за '+C.avg.span+' мес.'+' · ':''}план на месяц ${rub(C.P.exp[j])}</div></section>`;
 }
 function viewMonth(){
   const m=selMonth(), j=C.months.indexOf(m), B=C.B;
-  let html=monthBar(m)+monthlyDesk(j)+financeActions()+
+  let html=monthBar(m)+monthlyDesk(j)+financeActions()+closingBanner(j)+
     `<div class="seg month-mode">${[['budget','По статьям'],['feed','Операции'],['funds','Распределение']].map(([id,t])=>`<button data-act="monthMode" data-id="${id}" class="${(UI.monthMode||'budget')===id?'on':''}">${t}</button>`).join('')}</div>`;
   if(UI.monthMode==='feed')return html+operationList(j)+expHistCard(C.keys[j]);
   const funds=`${C.al&&m>=C.al.start?`<section class="card"><div class="row-between"><h3>Распределение дохода</h3><button class="more" style="padding:0" data-act="tab" data-id="funds">Фонды ›</button></div>
@@ -2670,7 +2903,7 @@ function viewMonth(){
     const vis=rs.filter(r=>r.plan[j]!==0||r.fact[j]!=null||UI.showAll);
     rs.forEach(r=>{ if(!vis.includes(r)) hidden.push(r); });
     if(!vis.length) continue;
-    html+=`<section class="card ledger-group" data-cat="${TYPE_CAT[t]}"><div class="ghead"><span class="dot" style="--c:var(${TYPE_COLOR[t]})"></span>${TYPE_PLURAL[t]}<span class="sum num"><span data-live="gs-${t}">${rub(rs.reduce((n,r)=>n+(r.fact[j]||0),0))} / ${rub(rs.reduce((n,r)=>n+r.plan[j],0))}</span>${TYPE_CAT[t]==='exp'&&avgOver(B[t])!=null?`<small class="avgs">в среднем ${rub(avgOver(B[t]))}</small>`:''}</span></div>
+    html+=`<section class="card ledger-group" data-cat="${TYPE_CAT[t]}"><div class="ghead"><span class="dot" style="--c:var(${TYPE_COLOR[t]})"></span>${TYPE_PLURAL[t]}<span class="sum num"><span data-live="gs-${t}">${rub(rs.reduce((n,r)=>n+(r.fact[j]||0),0))} / ${rub(rs.reduce((n,r)=>n+r.plan[j],0))}</span>${TYPE_CAT[t]==='exp'&&avgOver(t)!=null?`<small class="avgs">в среднем ${rub(avgOver(t))}</small>`:''}</span></div>
       ${vis.map(r=>factRow(r,j)).join('')}</section>`;
   }
   html+='</div>';
@@ -2735,11 +2968,11 @@ function drawFact(focus){
   openSheet(`<h2>${esc(it.name)}</h2><p class="hint" style="margin-top:-8px">${monthTitle(mIdx(month))} · план ${rub(plan)}</p>
     <div class="row-between"><b class="num" style="font-size:26px">${rub(sum)}</b><span class="fsub num">${plan?(isInc?(sum>=plan?'<span class="pos">план выполнен</span>':'до плана '+fmt(plan-sum)):(over?'<span class="neg">сверх плана '+fmt(sum-plan)+'</span>':'осталось '+fmt(plan-sum))):''}</span></div>
     ${plan?`<div class="thermo"><i style="width:${(pctv*100).toFixed(1)}%;${over?'background:var(--neg-bar)':''}"></i></div>`:''}
-    ${!raw&&plan>0?`<button class="btn small" data-act="factPlanned" data-value="${r2(plan)}">Подставить план · ${rub(plan)}</button>`:''}
+    ${raw===''?`<div class="actions">${plan>0?`<button class="btn small" data-act="factPlanned" data-value="${r2(plan)}">Факт по плану · ${rub(plan)}</button>`:''}<button class="btn small" data-act="factPlanned" data-value="0">Факт 0 ₽</button></div>`:''}
     ${totBox}${subBox}
     <div class="qa-row" style="margin-top:8px"><input class="inline-in num" id="factNew" inputmode="decimal" enterkeyhint="done" placeholder="${UI.factSub?'Сумма · '+esc(UI.factSub):'Сумма чека'}" autocomplete="off" aria-label="Сумма${UI.factSub?', '+esc(UI.factSub):''}"><button class="btn primary" data-act="factAdd">Добавить</button></div>
     <p class="hint" style="margin:6px 0 0">Enter — добавить и сразу вводить следующую. Возврат — с минусом: −500.</p>
-    <div class="receipt">${terms===null?`<p class="hint">Запись не из одних сумм — её можно поправить строкой ниже.</p>`:terms.map((v,i)=>({v,i})).reverse().map(({v,i})=>`<div class="ro"><span class="fsub">${i+1}${tags[i]?' · '+esc(tags[i]):''}</span><span class="num">${v<0?'<span class="pos">':''}${rub(v)}${v<0?'</span>':''} <button class="xbtn" data-act="factDel" data-i="${i}" aria-label="Удалить запись">×</button></span></div>`).join('')||'<p class="hint">Записей пока нет — пустое значит «по плану».</p>'}</div>
+    <div class="receipt">${terms===null?`<p class="hint">Запись не из одних сумм — её можно поправить строкой ниже.</p>`:terms.map((v,i)=>({v,i})).reverse().map(({v,i})=>`<div class="ro"><span class="fsub">${i+1}${tags[i]?' · '+esc(tags[i]):''}</span><span class="num">${v<0?'<span class="pos">':''}${rub(v)}${v<0?'</span>':''} <button class="xbtn" data-act="factDel" data-i="${i}" aria-label="Удалить запись">×</button></span></div>`).join('')||'<p class="hint">Без факта в бюджете остаётся план, в среднем этот месяц пропускается.</p>'}</div>
     <details style="margin-top:8px"><summary class="fsub">Строкой</summary><input class="inline-in num" style="width:100%;margin-top:6px" data-factraw="1" value="${esc(raw)}" aria-label="Все записи строкой"></details>
     <div class="actions">${raw?'<button class="btn small danger" data-act="factClear">Очистить</button>':''}<span class="sp"></span><button class="btn primary" data-act="sheetClose">Готово</button></div>`);
   if(focus) setTimeout(()=>{ const n=document.getElementById('factNew'); if(n) n.focus(); },30);
@@ -2817,6 +3050,7 @@ function articleEditor(rec){
     target.append(el);
   };
   place(form,'name','Название');place(form,'amount','План, ₽');
+  if(edit.i!=null)form.insertAdjacentHTML('beforeend',`<small class="hint">Изменения суммы и графика действуют с текущего месяца (${monthTitle(mIdx(todayK()))}). План прошлых месяцев сохранится.</small>`);
   place(form,'type','Вид операции');place(form,'period','Как часто');
   place(form,'start','Первая дата');place(form,'end','Последняя дата');
   const preview=document.createElement('div');
@@ -2830,12 +3064,14 @@ function articleEditor(rec){
     const p=+field('period').value,start=field('start').value,end=field('end').value,amt=evalExpr(field('amount').value);
     field('end').closest('.field').hidden=!p;
     const days=[];
-    if(start)for(let i=0;i<(p?3:1);i++){
+    const first=edit.i==null||!start?0:Math.max(0,mIdx(todayK())-mIdx(start));
+    const offset=p?Math.ceil(first/p):0;
+    if(start&&(p||!first))for(let i=offset;i<offset+(p?3:1);i++){
       const date=dkey(addMonthsKD(parseD(start),i*p));
       if(end&&p&&date>end)break;
       days.push(dRu(date));
     }
-    preview.textContent=(amt>0?rub(amt):'Без плановой суммы')+' · '+(days.join(' · ')||'Проверьте даты');
+    preview.textContent=(amt>0?rub(amt):'Без плановой суммы')+' · '+(days.join(' · ')||(first?'Нет будущих начислений':'Проверьте даты'));
     const other=S.items.find(x=>x.id!==rec.id&&String(x.name||'').toLowerCase().trim()===field('name').value.toLowerCase().trim());
     if(other)preview.textContent+=' · Такая статья уже есть';
   };
@@ -3724,7 +3960,7 @@ function viewHome(){
   const j=C.months.indexOf(C.curM);
   if(secOn('fin')) B.money=homeCard('fin','Деньги',!S.items.length
     ?firstStep('fin','Начните с плана','Добавьте доходы и обычные расходы — здесь появится, сколько остаётся каждый месяц.',`<button class="btn small" data-act="goto" data-sec="fin" data-tab="items">Открыть «Статьи»</button>`)
-    :j<0?`<p class="hint" style="margin:0">Сегодняшний месяц вне периода плана — продлите план в настройках.</p>`:moneyHero(j),'Финансы');
+    :j<0?`<p class="hint" style="margin:0">Сегодняшний месяц вне периода плана — продлите план в настройках.</p>`:moneyHero(j)+moneyAdvice(true),'Финансы');
   // лимиты по статьям в этом месяце
   const lims=S.items.map(it=>({it,L:limitOf(it,tk.slice(0,7))})).filter(x=>x.L).sort((a,b)=>b.L.pct-a.L.pct);
   if(lims.length&&secOn('fin')) B.limits=homeCard('fin','Лимиты',lims.map(({it,L})=>`<div class="limrow"><div class="row-between"><span class="fname">${esc(it.name)}</span><span class="num fsub">${fmt(L.spent)} из ${fmt(L.lim)}</span></div>${limitBar(L)}<div class="fsub">${L.left>=0?'осталось '+rub(L.left):'<span class="neg">превышен на '+rub(-L.left)+'</span>'}</div></div>`).join(''));
@@ -4385,6 +4621,7 @@ function deadlineText(g){
 }
 function viewGoals(){
   if(UI.page&&UI.page.kind==='goal'){ const g=S.goals.find(x=>x.id===UI.page.id); if(g) return viewGoalPage(g); UI.page=null; }
+  if(UI.sub.goals==='world')return travelAtlas();
   if(UI.sub.goals==='horizon'||UI.sub.goals==='year') return strategyGoals();
   const tab=UI.sub.goals, list=S.goals.filter(g=>tab==='done'?g.status==='done':g.status!=='done');
   const fin=(C.goal.n&&tab!=='done')?`<section class="card"><button class="namebtn" data-act="goFinGoal"><div class="row-between"><span class="fname"><b>${esc(S.goal.name||'Финансовая цель')}</b> <span class="tag">Финансы</span></span><b class="num">${pct(C.goal.pct)}</b></div>
@@ -4978,44 +5215,63 @@ function booksFolder(){ let f=S.noteFolders.find(x=>/^книги$/i.test(String(
 const LIST_CAP=50;
 const capList=list=>UI.listAll||list.length<=LIST_CAP+10?list:list.slice(0,LIST_CAP);
 const capMore=list=>UI.listAll||list.length<=LIST_CAP+10?'':`<button class="more" data-act="listAll">Показать все (${list.length}) ›</button>`;
-function noteRows(list,showFolder){
-  return capList(list).map(n=>{ const tx=noteText(n.body), title=n.name||firstLine(tx)||'Без названия', prev=n.name?tx:tx.split('\n').filter(x=>x.trim()).slice(1).join('\n'), F=showFolder&&folderById(n.folder);
-    return `<div class="note-row"><button class="note-card" data-act="noteOpen" data-id="${n.id}"><div class="row-between"><b class="fname">${esc(title)}${F?` <span class="tag">${esc(F.name)}</span>`:''}</b><span class="fsub" style="flex:none">${noteDate(n.updated)}</span></div>${prev&&prev.trim()?`<div class="note-prev">${esc(prev.trim())}</div>`:''}</button>
-      <button class="pin ${n.pinned?'on':''}" data-act="notePin" data-id="${n.id}" aria-pressed="${n.pinned}" aria-label="${n.pinned?'Открепить':'Закрепить'}" title="${n.pinned?'Открепить':'Закрепить наверху'}">${PIN}</button></div>`; }).join('')+capMore(list);
+function notePreview(text,q){
+  const s=text.trim(),at=q?s.toLowerCase().indexOf(q):-1;
+  if(at<0)return esc(s.slice(0,220));
+  const start=Math.max(0,at-35);
+  return (start?'…':'')+esc(s.slice(start,at))+'<mark>'+esc(s.slice(at,at+q.length))+'</mark>'+esc(s.slice(at+q.length,at+q.length+145));
 }
-// корень: закреплённые из всех разделов + заметки без раздела; в разделе — только его заметки
+function noteRows(list,showFolder,q){
+  return capList(list).map(n=>{
+    const tx=noteText(n.body),title=n.name||firstLine(tx)||'Без названия';
+    const prev=n.name?tx:tx.trim().split('\n').slice(1).join(' '),f=showFolder&&folderById(n.folder);
+    const label=n.pinned?'Открепить':'Закрепить';
+    return `<div class="note-row"><button class="note-card" data-act="noteOpen" data-id="${esc(n.id)}">
+      <b class="note-heading">${notePreview(title,q)}</b>
+      ${prev.trim()?`<div class="note-prev">${notePreview(prev,q)}</div>`:''}
+      <div class="note-meta">${f?`<span>${icon('folder')}${esc(f.name)}</span>`:''}<time>${noteDate(n.updated)}</time></div></button>
+      <button class="pin ${n.pinned?'on':''}" data-act="notePin" data-id="${esc(n.id)}" aria-pressed="${!!n.pinned}" aria-label="${label}" title="${label}">${PIN}</button></div>`;
+  }).join('')+capMore(list);
+}
 function noteList(){
-  const q=(UI.noteQ||'').toLowerCase().trim(), F=folderById(UI.noteFolder);
-  const sorter=(a,b)=>(b.pinned-a.pinned)||String(b.updated).localeCompare(String(a.updated));
-  if(q){ const list=S.notes.filter(n=>(!F||n.folder===F.id)&&((n.name||'')+' '+noteText(n.body)).toLowerCase().includes(q)).sort(sorter);
-    return noteRows(list,!F)||'<p class="hint" style="margin:0">Ничего не найдено.</p>'; }
-  if(!S.notes.length&&!F) return firstStep('notes','Заметок пока нет','Мысли, списки, идеи. «+ Заметка» — новая, «+ Раздел» — папка, чтобы разложить по темам.');
-  if(F) return noteRows(S.notes.filter(n=>n.folder===F.id).sort(sorter),false)||'<p class="hint" style="margin:0">В разделе пока пусто — «+ Заметка» добавит сюда.</p>';
-  const pinned=S.notes.filter(n=>n.pinned).sort(sorter), loose=S.notes.filter(n=>!n.pinned&&!folderById(n.folder)).sort(sorter);
-  return (pinned.length?`<div class="ghead">Закреплённые</div>${noteRows(pinned,true)}`:'')
-    +(loose.length?`${pinned.length?'<div class="ghead" style="margin-top:12px">Без раздела</div>':''}${noteRows(loose,false)}`:'')
-    ||'<p class="hint" style="margin:0">Заметок вне разделов нет. Закреплённые заметки из любых разделов показываются здесь.</p>';
+  const q=(UI.noteQ||'').toLowerCase().trim(),folder=folderById(UI.noteFolder);
+  if(!S.notes.length&&!folder&&!q)return firstStep('notes','Заметок пока нет','Нажмите «+ Заметка», чтобы записать идею или составить список.');
+  const list=S.notes.filter(n=>{
+    if(folder&&n.folder!==folder.id)return false;
+    if(UI.noteFilter==='pinned'&&!n.pinned||UI.noteFilter==='loose'&&folderById(n.folder))return false;
+    return !q||((n.name||'')+' '+noteText(n.body)).toLowerCase().includes(q);
+  }).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||String(b.updated).localeCompare(String(a.updated)));
+  return noteRows(list,!folder,q)||`<p class="hint">${q?'Ничего не найдено.':UI.noteFilter==='pinned'?'Нажмите на булавку рядом с заметкой, чтобы закрепить её.':'Здесь пока нет заметок.'}</p>`;
 }
 function viewNotes(){
-  if(UI.page&&UI.page.kind==='note'){ const n=S.notes.find(x=>x.id===UI.page.id); if(n) return viewNotePage(n); UI.page=null; }
-  const F=folderById(UI.noteFolder); if(!F) UI.noteFolder=null;
-  const head=F?`<button class="back" data-act="nfBack">‹ Заметки</button><div class="detail-title"><h2>${esc(F.name)}</h2><button class="btn small" data-act="edit" data-kind="noteFolder" data-i="${S.noteFolders.indexOf(F)}">Изменить</button></div>`:'';
-  const folders=F?'':`<div class="nfolders">${S.noteFolders.map(f=>`<button class="nfolder" data-act="nfOpen" data-id="${f.id}">${icon('folder')}<span class="fname">${esc(f.name||'Без названия')}</span><span class="fsub num">${S.notes.filter(n=>n.folder===f.id).length}</span></button>`).join('')}<button class="nfolder add" data-act="add" data-kind="noteFolder">+ Раздел</button></div>`;
-  return `${head}<div class="qa-row" style="margin-bottom:12px"><input class="inline-in" id="noteQ" placeholder="${F?'Поиск в разделе':'Поиск по заметкам'}" value="${esc(UI.noteQ||'')}" autocomplete="off" aria-label="Поиск"><button class="btn primary" data-act="noteNew">+ Заметка</button></div>
-  ${folders}<section class="card" data-live="nlist">${noteList()}</section>`;
+  if(UI.page?.kind==='note'){const n=S.notes.find(x=>x.id===UI.page.id);if(n)return viewNotePage(n);UI.page=null;}
+  const f=folderById(UI.noteFolder);
+  if(!f)UI.noteFolder=null;
+  const filter=(id,label,count)=>`<button class="chip ${(UI.noteFilter||'all')===id?'on':''}" data-act="noteFilter" data-id="${id}" aria-pressed="${(UI.noteFilter||'all')===id}">${label} · ${count}</button>`;
+  return `${f?`<button class="back" data-act="nfBack">‹ Все заметки</button><div class="detail-title"><h2>${esc(f.name)}</h2><button class="btn small" data-act="edit" data-kind="noteFolder" data-i="${S.noteFolders.indexOf(f)}">Изменить</button></div>`:''}
+    <div class="qa-row note-search"><input type="search" class="inline-in" id="noteQ" placeholder="${f?'Поиск в разделе':'Поиск по всем заметкам'}" value="${esc(UI.noteQ||'')}" autocomplete="off" aria-label="Поиск по заметкам"><button class="btn primary" data-act="noteNew">+ Заметка</button></div>
+    ${f?'':`<div class="note-filters">${filter('all','Все',S.notes.length)}${filter('pinned','Закреплённые',S.notes.filter(n=>n.pinned).length)}${filter('loose','Без раздела',S.notes.filter(n=>!folderById(n.folder)).length)}</div>
+    <div class="note-folders"><button class="nfolder add" data-act="add" data-kind="noteFolder">+ Раздел</button>${S.noteFolders.map(x=>`<button class="nfolder" data-act="nfOpen" data-id="${esc(x.id)}">${icon('folder')}<span class="fname">${esc(x.name)}</span><small>${S.notes.filter(n=>n.folder===x.id).length}</small></button>`).join('')}</div>`}
+    <div class="notes-list" data-live="nlist">${noteList()}</div>`;
 }
 function viewNotePage(n){
-  const i=S.notes.indexOf(n);
-  const isNew=!!UI.page.isNew;
-  const ok=isNew?`<div class="actions sticky-ok"><span class="sp"></span><button class="btn" data-act="noteCancel" data-id="${n.id}">Отмена</button><button class="btn primary" data-act="noteSave">Сохранить</button></div>`
-    :`<div class="actions sticky-ok"><span class="sp"></span><button class="btn primary" data-act="noteSave">Готово</button></div>`;
-  return `${isNew?'<div class="detail-title"><h2>Новая заметка</h2></div>':pageBack(esc((folderById(UI.noteFolder)||{}).name||'Заметки'))}<section class="card"><div class="tbl-host"><input class="note-title" data-note="${i}|name" value="${esc(n.name||'')}" placeholder="Заголовок" aria-label="Заголовок">
+  const i=S.notes.indexOf(n),isNew=!!UI.page.isNew;
+  return `<section class="note-editor">
+    <div class="note-head">
+      ${isNew?`<button class="back" data-act="noteCancel" data-id="${esc(n.id)}">Отмена</button>`:pageBack('Заметки')}
+      <select class="nf-sel" data-nfolder="${esc(n.id)}" aria-label="Раздел"><option value="">Без раздела</option>${S.noteFolders.map(f=>`<option value="${esc(f.id)}" ${n.folder===f.id?'selected':''}>${esc(f.name)}</option>`).join('')}</select>
+      <button class="pin ${n.pinned?'on':''}" data-act="notePin" data-id="${esc(n.id)}" aria-pressed="${!!n.pinned}" aria-label="${n.pinned?'Открепить':'Закрепить'}">${PIN}</button>
+      <button class="btn small primary" data-act="noteSave">${isNew?'Сохранить':'Готово'}</button>
+    </div>
+    <div class="note-scroll">
+      <input class="note-title" data-note="${i}|name" value="${esc(n.name||'')}" placeholder="Заголовок" enterkeyhint="next" aria-label="Заголовок">
+      <div class="tbl-host"><div class="note-body rich" contenteditable="true" data-rich="${i}" data-ph="Текст заметки…" role="textbox" aria-multiline="true" aria-label="Текст заметки">${noteHtml(n.body)}</div>
+      <button type="button" class="tbl-add row" id="tblAddRow" hidden title="Добавить строку" aria-label="Добавить строку в таблицу">+</button><button type="button" class="tbl-add col" id="tblAddCol" hidden title="Добавить столбец" aria-label="Добавить столбец в таблицу">+</button></div>
+      <div class="note-foot"><small class="fsub" id="noteUpd">${n.updated?'изменено '+noteDate(n.updated,true):''}</small>
+      ${isNew?'':`<button class="btn small danger" data-act="noteDel" data-id="${esc(n.id)}">Удалить</button>`}</div>
+    </div>
     ${noteTools()}
-    <div class="note-body rich" contenteditable="true" data-rich="${i}" data-ph="Текст заметки…" role="textbox" aria-multiline="true" aria-label="Текст заметки">${noteHtml(n.body)}</div>
-    <button type="button" class="tbl-add row" id="tblAddRow" hidden title="Добавить строку" aria-label="Добавить строку в таблицу">+</button><button type="button" class="tbl-add col" id="tblAddCol" hidden title="Добавить столбец" aria-label="Добавить столбец в таблицу">+</button></div></section>
-  <div class="actions" style="margin-top:0"><button class="btn small" data-act="notePin" data-id="${n.id}">${n.pinned?'Открепить':'Закрепить'}</button>
-    <select class="nf-sel" data-nfolder="${n.id}" aria-label="Раздел"><option value="">Без раздела</option>${S.noteFolders.map(f=>`<option value="${f.id}" ${n.folder===f.id?'selected':''}>${esc(f.name)}</option>`).join('')}</select><span class="sp"></span><span class="fsub" id="noteUpd">${n.updated?'изменено '+noteDate(n.updated,true):''}</span>${isNew?'':`<button class="btn small danger" data-act="noteDel" data-id="${n.id}">Удалить</button>`}</div>
-  ${ok}`;
+  </section>`;
 }
 
 /* ---- оформление заметок: хранится как HTML, чистится по белому списку ---- */
@@ -5058,10 +5314,12 @@ const N_MARKS=[['rgba(250,178,25,.4)','жёлтым'],['rgba(12,163,12,.25)','з
 function noteTools(){
   const b=(cmd,html,title,cls,val)=>`<button type="button" class="${cls||''}" data-act="nfmt" data-cmd="${cmd}"${val?` data-val="${val}"`:''} title="${title}" aria-label="${title}">${html}</button>`;
   return `<div class="note-tools" role="toolbar" aria-label="Оформление текста">
+    ${b('undo','↶','Отменить ввод')}${b('redo','↷','Повторить ввод')}<span class="sep"></span>
+    ${b('check','☑','Чек-лист')}${b('insertUnorderedList','•≡','Список')}${b('insertOrderedList','1.','Нумерованный список')}
     ${b('bold','<b>Ж</b>','Жирный')}${b('italic','<i>К</i>','Курсив')}${b('underline','<u>Ч</u>','Подчеркнуть')}${b('strikeThrough','<s>З</s>','Зачеркнуть')}${b('h3','<b>H</b>','Заголовок')}<span class="sep"></span>
     ${N_COLORS.map(([c,n])=>b('color',`<span class="sw-t" style="color:${c}">A</span>`,'Текст '+n,'',c)).join('')}<span class="sep"></span>
     ${N_MARKS.map(([c,n])=>b('mark',`<span class="sw" style="background:${c}"></span>`,'Выделить '+n,'',c)).join('')}<span class="sep"></span>
-    ${b('insertUnorderedList','•≡','Список')}${b('insertOrderedList','1.','Нумерованный список')}${b('check','☑','Чек-лист')}${b('table','▦','Таблица')}
+    ${b('table','▦','Таблица')}
     ${b('tdelrow','− строка','Удалить строку','tt')}${b('tdelcol','− столбец','Удалить столбец','tt')}<span class="sep"></span>
     ${b('removeFormat','<span class="sw-t" style="text-decoration:line-through">A</span>','Убрать оформление: цвет, выделение, жирный (без выделения — вся строка)')}</div>`;
 }
@@ -5242,14 +5500,12 @@ function monthEntries(month){
 }
 function calendarEntries(m){
   const key=mKey(m),first=parseD(key+'-01'),last=addDays(addMonthsKD(first,1),-1);
-  const entries=monthEntries(key),facts=mapFacts(S.facts,'item'),j=C.months.indexOf(m);
+  const entries=monthEntries(key),facts=mapFacts(S.facts,'item');
   for(const it of S.items){
-    if(TYPE_CAT[it.type]!=='inc'||!it.start||!+it.amount||facts[it.id]?.[key]!=null)continue;
-    const start=mIdx(it.start),gap=m-start,n=Math.round(+it.period||0);
-    if(start==null||gap<0||it.end&&m>mIdx(it.end)||(n>0?gap%n!==0:gap!==0))continue;
-    const date=addMonthsKD(parseD(it.start),gap);
-    const value=j<0?+it.amount:C.rows.find(r=>r.it===it)?.plan[j]??+it.amount;
-    if(value)entries.push({day:dkey(date),value,cat:'inc',it,actual:false});
+    if(TYPE_CAT[it.type]!=='inc'||facts[it.id]?.[key]!=null)continue;
+    const rule=itemHistory(S,it.id).find(r=>m<r.until)||it;
+    const value=itemPlanValue(S,it,rule,m);
+    if(value)entries.push({day:dkey(addMonthsKD(parseD(rule.start),m-mIdx(rule.start))),value,cat:'inc',it,actual:false});
   }
   for(const o of payOcc(dkey(first),dkey(last))){
     const value=payAmt(o);
@@ -5821,7 +6077,7 @@ const FORMS={
     deleteText:p=>'Удалить позицию «'+p.name+'» вместе с пополнениями и записанным доходом?'},
   noteFolder:{title:'Раздел заметок',list:()=>S.noteFolders,keys:['noteFolders','notes'],blank:()=>({id:uid(),name:''}),
     fields:[['name','Название','text',null,{ph:'Например: Работа, Книги, Идеи'}]],
-    after:(f,isNew)=>{ if(isNew){ UI.noteFolder=f.id; UI.noteQ=''; } },
+    after:(f,isNew)=>{ if(isNew){ UI.noteFolder=f.id; UI.noteQ=''; UI.noteFilter='all'; } },
     onDelete:f=>{ S.notes.forEach(n=>{ if(n.folder===f.id) n.folder=''; }); if(UI.noteFolder===f.id) UI.noteFolder=null; },
     deleteText:f=>'Удалить раздел «'+f.name+'»? Заметки из него останутся — без раздела.'},
   invWish:{title:'Хочу купить',list:()=>S.invWish,keys:['invWish'],blank:()=>({id:uid(),secid:'',board:'',market:'',kind:'',name:'',lots:1,note:'',q:null}),
@@ -5939,6 +6195,7 @@ function saveEditor(){
   if(edit.kind==='invPos'&&vals.start&&vals.end&&vals.end<vals.start){ toast('Дата закрытия раньше даты открытия'); return; }
   const initial=vals.initial; delete vals.initial;
   const rec=edit.i==null?F.blank():list[edit.i];
+  if(edit.kind==='item'&&edit.i!=null)rememberItemPlan(rec,vals,mIdx(todayK()));
   Object.assign(rec,vals); if(edit.extra) Object.assign(rec,edit.extra);
   if(edit.kind==='item'){
     const ids=new Set(planRow('transfers')?.body.ids||[]);
@@ -6256,7 +6513,7 @@ function scrolledIn(el){ for(let x=el; x&&x!==document.body; x=x.parentElement) 
 document.addEventListener('touchstart',e=>{ ptr=null;
   if(e.touches.length!==1||!S||scrollY>2||ptrEl().classList.contains('spin')||!document.getElementById('sheet').hidden) return;
   const el=e.target; if(!$view.contains(el)&&!el.closest('.top,.subnav')) return;
-  if(el.closest('input,textarea,select,[contenteditable],[data-drag],[data-tdrag]')||scrolledIn(el)) return;
+  if(el.closest('.note-editor,input,textarea,select,[contenteditable],[data-drag],[data-tdrag]')||scrolledIn(el)) return;
   ptr={y:e.touches[0].clientY,x:e.touches[0].clientX,d:0,on:false};
 },{passive:true});
 document.addEventListener('touchmove',e=>{ if(!ptr) return; const t=e.touches[0], dy=t.clientY-ptr.y, dx=t.clientX-ptr.x;
@@ -6610,6 +6867,62 @@ document.addEventListener('change',e=>{ const el=e.target, f=el.closest&&el.clos
 // сезон сериала в «Хочу посмотреть»
 document.addEventListener('change',e=>{ const el=e.target; if(!S||!el.dataset||!el.dataset.mseason) return; const m=S.movies.find(x=>x.id===el.dataset.mseason); if(!m) return;
   m.season=el.value?+el.value:null; if(m.status==='want') m.episode=null; persist('movies'); render(); });
+// На телефоне клавиатура может менять как высоту окна, так и только видимую его часть.
+function fitNoteViewport(){
+  if(!$view.classList.contains('note-mode'))return;
+  const vv=window.visualViewport;
+  for(const [k,v] of Object.entries({height:vv?.height||innerHeight,width:vv?.width||innerWidth,top:vv?.offsetTop||0,left:vv?.offsetLeft||0})){
+    const px=Math.round(v)+'px';
+    if($view.style.getPropertyValue('--note-'+k)!==px)$view.style.setProperty('--note-'+k,px);
+  }
+}
+function noteCaretRect(ed){
+  const sel=getSelection();
+  if(!sel?.rangeCount||!sel.isCollapsed||!ed.contains(sel.focusNode))return null;
+  const range=sel.getRangeAt(0).cloneRange();
+  const box=range.getBoundingClientRect();
+  if(box.height)return box;
+  // Пустой абзац, перенос строки или граница блоков. Не вставляем маркеры в текст во время ввода.
+  const node=sel.focusNode,offset=sel.focusOffset;
+  const parent=node.nodeType===1?node:node.parentElement;
+  if(node.nodeType===1){
+    const child=node.childNodes[offset]||node.childNodes[offset-1];
+    if(child){
+      range.selectNode(child);
+      const rects=range.getClientRects();
+      const edge=node.childNodes[offset]?rects[0]:rects[rects.length-1];
+      if(edge?.height&&edge.height<60)return edge;
+    }
+  }
+  const block=parent.closest('li,td,p,h3,div,blockquote')||ed;
+  const style=getComputedStyle(block),line=parseFloat(style.lineHeight)||26;
+  const top=block.getBoundingClientRect().top+(parseFloat(style.paddingTop)||0);
+  return {top,bottom:top+line};
+}
+function followNoteCaret(el){
+  const scroll=el.closest('.note-scroll');
+  if(!scroll)return;
+  const r=el.isContentEditable?noteCaretRect(el):el.getBoundingClientRect();
+  if(!r)return;
+  const box=scroll.getBoundingClientRect(),margin=Math.min(32,Math.max(0,(box.height-(r.bottom-r.top))/3));
+  const above=r.top-box.top-margin,below=r.bottom-box.bottom+margin;
+  if(below>0)scroll.scrollTop+=Math.ceil(below);
+  else if(above<0)scroll.scrollTop+=Math.floor(above);
+}
+let noteFrame=0;
+function queueNoteCaret(){
+  if(noteFrame||!$view.classList.contains('note-mode'))return;
+  noteFrame=requestAnimationFrame(()=>{
+    noteFrame=0;
+    fitNoteViewport();
+    if(document.activeElement?.closest('.note-scroll'))followNoteCaret(document.activeElement);
+  });
+}
+window.addEventListener('resize',queueNoteCaret);
+window.visualViewport?.addEventListener('scroll',queueNoteCaret);
+window.visualViewport?.addEventListener('resize',queueNoteCaret);
+document.addEventListener('selectionchange',queueNoteCaret);
+document.addEventListener('compositionend',queueNoteCaret);
 // пока печатаете, строка с курсором не уходит под нижнюю панель, кнопку «Готово» или клавиатуру
 function caretRect(el){
   if(el.isContentEditable){ const sl=document.getSelection&&document.getSelection(); if(sl&&sl.rangeCount){ const r=sl.getRangeAt(0).cloneRange(); r.collapse(false);
@@ -6628,6 +6941,7 @@ function visBottom(){
 function keepCaret(){
   const el=document.activeElement; if(!el||!(/^(INPUT|TEXTAREA)$/.test(el.tagName)||el.isContentEditable)||el.closest('#sheet')) return;
   if(el.tagName==='INPUT'&&/^(checkbox|radio|button|range)$/.test(el.type)) return;
+  if(el.closest('.note-editor')){fitNoteViewport();followNoteCaret(el);return;}
   const r=caretRect(el); if(!r) return; const lim=visBottom()-14;
   if(r.bottom>lim) window.scrollBy(0,Math.ceil(r.bottom-lim));
 }
@@ -6637,6 +6951,11 @@ document.addEventListener('focusin',()=>keepCaretSoon(320));
 document.addEventListener('keyup',e=>{ if(e.key==='Enter') keepCaretSoon(0); });
 if(window.visualViewport) window.visualViewport.addEventListener('resize',()=>keepCaretSoon(60));
 document.addEventListener('keydown',e=>{
+  if(e.key==='Enter'&&!e.isComposing&&e.target.matches('.note-editor .note-title')){
+    e.preventDefault();
+    const ed=$view.querySelector('[data-rich]');
+    ed.focus({preventScroll:true});getSelection().collapse(ed,0);queueNoteCaret();return;
+  }
   if(e.key==='Enter'&&!e.isComposing){ if(e.key==='Enter'&&!e.isComposing&&(e.target.id==='pHave'||e.target.id==='pNeed')){ e.preventDefault(); const bt=e.target.closest('.card').querySelector('[data-act="prodAdd"]'); if(bt) bt.click(); return; }
     const map={ideaNew:'ideaAdd',recUrl:'recipeFetch',secQ:'',saPrice:'secSave',saLots:'secSave',bPrice:'buyAdd',qaTitle:'taskQuick',homeTask:'homeTask',qxAmt:'qxSave',stepTitle:'stepAdd',gtTitle:'goalTaskAdd',factNew:'factAdd',clNew:'clAdd',tclNew:'tclAdd',hcVal:'hcSave',tcalNew:'tcalAdd',fsubNew:'fsubAdd'}; const act=map[e.target.id];
     if(act){ e.preventDefault(); const btn=document.querySelector(`[data-act="${act}"]`); if(btn) btn.click(); return; }
@@ -6658,6 +6977,9 @@ document.addEventListener('click',e=>{
   if(a==='section'){ dropEmptyNote(); const sid=GROUPS[b.dataset.id]?grpPick(b.dataset.id):b.dataset.id; if(sid===UI.section) UI.noteFolder=null; UI.section=sid; UI.detail=null; UI.habit=null; UI.page=null; saveUI(); go(); }
   else if(a==='tab'){ dropEmptyNote(); const id=b.dataset.id; if(UI.section==='fin'||UI.section==='pay'){ if(id==='pay') UI.section='pay'; else { UI.section='fin'; UI.tab=id; } } else UI.sub[UI.section]=id; UI.detail=null; UI.page=null; saveUI(); go(); }
   else if(a==='back'){
+    if(UI.page?.kind==='note'&&UI.page.listY!=null){
+      const y=UI.page.listY;dropEmptyNote();UI.page=null;render();window.scrollTo(0,y);return;
+    }
     if(UI.page&&UI.page.kind==='task'){ if(backFromTask()===false) return; }
     else if(UI.page){ dropEmptyNote(); UI.page=null; }
     else if(UI.section==='habits') UI.habit=null;
@@ -6693,6 +7015,8 @@ document.addEventListener('click',e=>{
     S.invContribs.splice(i,1); persist('invContribs'); render(); }
   else if(a==='mprev'||a==='mnext'){ UI.month=UI.payM=selMonth()+(a==='mprev'?-1:1);UI.payDay=null; render(); }
   else if(a==='showAll'){ UI.showAll=!UI.showAll; render(); }
+  else if(a==='avgSpan'){ UI.avgSpan=+b.dataset.n;saveUI();render(); }
+  else if(a==='acceptAvg')acceptAverage(b.dataset.id);
   else if(a==='avgAll'){ UI.avgAll=!UI.avgAll; render(); }
   else if(a==='balMode'){ UI.balMode=b.dataset.v; saveUI(); render(); }
   else if(a==='balToggle'){ const k=b.dataset.k; UI.balOpen=UI.balOpen.includes(k)?UI.balOpen.filter(x=>x!==k):UI.balOpen.concat(k); render(); }
@@ -6731,7 +7055,7 @@ document.addEventListener('click',e=>{
     closeSheet(); persist('habitLog'); render(); if(!was&&v!=null&&HL[h]&&HL[h].has(d)) cheer(d===todayK()&&allHabitsDone());
     const hb=S.habits.find(x=>x.id===h); if(v!=null&&hb) toast(v>habitTarget(hb)?'Перевыполнено! ↑':v>=habitTarget(hb)?'Выполнено ✓':'Записано, до цели ещё '+fmtN(habitTarget(hb)-v)); }
   // факт месяца — «чек»
-  else if(a==='factPlanned'){const input=document.getElementById('factNew');input.value=b.dataset.value;input.focus();input.select();}
+  else if(a==='factPlanned')setFactRaw(b.dataset.value,[]);
   else if(a==='factOpen') openFact(b.dataset.key);
   else if(a==='factAdd'){ const inp=document.getElementById('factNew'), txt=(inp.value||'').trim().replace(/\s+/g,'').replace(/,/g,'.').replace(/−/g,'-'); const v=evalExpr(txt);
     if(v==null){ inp.focus(); return; } if(isNaN(v)){ toast('Не разобрал сумму'); return; }
@@ -6938,10 +7262,13 @@ document.addEventListener('click',e=>{
   else if(a==='noteNew'){ const n={id:uid(),name:'',body:'',pinned:false,updated:new Date().toISOString(),folder:folderById(UI.noteFolder)?UI.noteFolder:'',book:''}; S.notes.push(n); persist('notes'); UI.page={kind:'note',id:n.id,isNew:true}; go(); const t=$view.querySelector('.note-title'); if(t) t.focus(); }
   else if(a==='noteSave'){ const n=UI.page&&S.notes.find(x=>x.id===UI.page.id), wasNew=UI.page&&UI.page.isNew; const empty=n&&noteEmpty(n);
     if(wasNew&&empty){ toast('Заметка пустая — напишите что-нибудь или нажмите «Отмена»'); return; }
-    dropEmptyNote(); UI.page=null; go(); if(wasNew) toast('Заметка сохранена'); }
+    const listY=UI.page?.listY||0;
+    if(wasNew){UI.noteQ=''; UI.noteFilter='all';UI.noteFolder=n.folder||null;}
+    dropEmptyNote(); UI.page=null; render();window.scrollTo(0,listY); if(wasNew) toast('Заметка сохранена'); }
   else if(a==='noteCancel'){ const i=S.notes.findIndex(x=>x.id===b.dataset.id); if(i>=0){ const n=S.notes[i]; if((String(n.name||'').trim()||noteText(n.body).trim())&&!confirm('Не сохранять новую заметку?')) return; S.notes.splice(i,1); persist('notes'); } UI.page=null; go(); }
-  else if(a==='noteOpen'){ UI.page={kind:'note',id:b.dataset.id}; go(); }
-  else if(a==='nfOpen'){ UI.noteFolder=b.dataset.id; UI.noteQ=''; go(); }
+  else if(a==='noteOpen'){ UI.page={kind:'note',id:b.dataset.id,listY:scrollY}; go(); }
+  else if(a==='noteFilter'){UI.noteFilter=b.dataset.id;UI.listAll=false;render();}
+  else if(a==='nfOpen'){ UI.noteFilter='all'; UI.noteFolder=b.dataset.id; UI.noteQ=''; go(); }
   else if(a==='nfBack'){ UI.noteFolder=null; UI.noteQ=''; go(); }
   else if(a==='quoteAdd'){ const bk=S.books.find(x=>x.id===b.dataset.id), ta=document.getElementById('qText'), txt=(ta&&ta.value||'').trim(); if(!bk) return; if(!txt){ if(ta) ta.focus(); toast('Впишите цитату'); return; }
     const pg=(document.getElementById('qPage')||{}).value, n=bookQuoteNote(bk,true), src=[String(pg||'').trim()?'стр. '+String(pg).trim():'',dRu(todayK())].filter(Boolean).join(' · ');
@@ -6977,7 +7304,7 @@ document.addEventListener('click',e=>{
     (gg.ideas||(gg.ideas=[])).push({id:uid(),text:txt,done:false,doneAt:''}); persist('gifts'); render(); const n=document.getElementById('ideaNew'); if(n) n.focus(); }
   else if(a==='ideaToggle'){ const gg=S.gifts.find(x=>x.id===b.dataset.id), it=gg&&gg.ideas[+b.dataset.j]; if(!it) return; it.done=!it.done; it.doneAt=it.done?todayK():''; persist('gifts'); render(); }
   else if(a==='ideaDel'){ const gg=S.gifts.find(x=>x.id===b.dataset.id); if(!gg||!gg.ideas[+b.dataset.j]) return; gg.ideas.splice(+b.dataset.j,1); persist('gifts'); render(); }
-  else if(a==='notePin'){ const n=S.notes.find(x=>x.id===b.dataset.id); if(!n) return; n.pinned=!n.pinned; persist('notes'); render(); }
+  else if(a==='notePin'){ const n=S.notes.find(x=>x.id===b.dataset.id); if(!n) return; n.pinned=!n.pinned; persist('notes'); if(b.closest('.note-editor')){b.classList.toggle('on',n.pinned);b.setAttribute('aria-pressed',String(n.pinned));b.setAttribute('aria-label',n.pinned?'Открепить':'Закрепить');}else render(); }
   else if(a==='noteDel'){ const i=S.notes.findIndex(x=>x.id===b.dataset.id); if(i<0) return; const n=S.notes[i], has=n.body||n.name; if(has&&!confirm('Удалить заметку?')) return; if(has&&!noteEmpty(n)) trashed(['notes'],n.name||firstLine(noteText(n.body))||'заметка','Заметка',()=>S.notes.splice(i,1)); else S.notes.splice(i,1); persist('notes'); UI.page=null; go(); }
   // тренировки
   else if(a==='wStart') startWorkout(b.dataset.id);
@@ -7644,6 +7971,48 @@ function goalSummary(g){
     ${next?`<div class="fsub">Дальше · ${esc(next.name)}</div>`:''}
     ${link.question?`<div class="fsub">Развилка · ${esc(link['path'+link.active])} · ${dRu(link.date)}</div>`:''}</div>${CHEV}</button>`;
 }
+function travelAtlas(){
+  if(!window.WORLD)return '<section class="card">Карта не загрузилась. Обновите страницу с подключением к интернету.</section>';
+  const marks=planRow('travel-map')?.body||{};
+  const ids=Object.keys(WORLD).filter(k=>k!=='land').sort((a,b)=>WORLD[a][0].localeCompare(WORLD[b][0],'ru'));
+  const groups=[['wish','Хочу посетить'],['been','Посетил']];
+  const marked=ids.filter(k=>marks[k]);
+  const svg=Object.entries(WORLD).map(([id,[name,x,y,path]])=>`<path d="${path}" fill-rule="evenodd" class="${esc(marks[id]||'')}" data-act="strategy" data-op="country" data-id="${id}"><title>${esc(name)}</title></path>`).join('');
+  const pins=marked.map(id=>{
+    const [name,x,y]=WORLD[id];
+    return `<g transform="translate(${x} ${y})" class="${marks[id]==='been'?'been':'wish'}" data-act="strategy" data-op="country" data-id="${id}"><title>${esc(name)}</title><circle r="12" stroke="white" stroke-width="3"/>${marks[id]==='been'?'<path d="M-6 0l4 4 8-9" fill="none" stroke="white" stroke-width="3"/>':''}</g>`;
+  }).join('');
+  return `<section class="card"><div class="row-between"><h3>Карта путешествий</h3>${planButton('country','+ Страна','','primary')}</div>
+    <p class="hint">Нажмите на страну или выберите её из списка. Для маленьких островов удобнее поиск.</p>
+    <div class="travel-scroll"><svg class="travel-map ${UI.mapZoom?'zoom':''}" viewBox="0 0 1440 580" aria-label="Страны мира">${svg}${pins}</svg></div>
+    <div class="actions">${planButton('zoomMap',UI.mapZoom?'Весь мир':'Увеличить карту')}</div>
+    ${groups.map(([status,title])=>{
+      const list=marked.filter(k=>marks[k]===status);
+      return `<div class="plan-path"><b><i class="map-dot ${status}"></i>${title} · ${list.length}</b><div class="actions">${list.map(k=>planButton('country',WORLD[k][0],k)).join('')||'<small class="hint">Пока нет отметок</small>'}</div></div>`;
+    }).join('')}<small class="fsub">Границы схематичны · Natural Earth</small></section>`;
+}
+function editCountry(id){
+  const marks=planRow('travel-map')?.body||{};
+  if(id==='land')return;
+  const ids=Object.keys(WORLD).filter(k=>k!=='land').sort((a,b)=>WORLD[a][0].localeCompare(WORLD[b][0],'ru'));
+  const form=planForm('Отметка на карте','<input class="inline-in" type="search" id="countrySearch" placeholder="Поиск страны" aria-label="Поиск страны">'+
+    planSelect('country','Страна',id,[['','Выберите страну'],...ids.map(k=>[k,WORLD[k][0]])])+
+    planSelect('status','Статус',marks[id]||'wish',[['wish','Хочу посетить'],['been','Посетил'],['clear','Убрать отметку']]),v=>{
+      if(!ids.includes(v.country))return 'Выберите страну';
+      const next={...marks};
+      if(v.status==='clear')delete next[v.country];else next[v.country]=v.status;
+      putPlan('atlas',next,'travel-map');persist('strategy');
+    });
+  const select=form.elements.country;
+  select.onchange=()=>form.elements.status.value=marks[select.value]||'wish';
+  form.querySelector('#countrySearch').oninput=e=>{
+    const q=e.target.value.trim().toLowerCase();
+    const matches=ids.filter(k=>WORLD[k][0].toLowerCase().includes(q));
+    select.replaceChildren(...matches.map(k=>new Option(WORLD[k][0],k)));
+    if(!matches.length)select.add(new Option('Страна не найдена',''));
+    select.onchange();
+  };
+}
 function strategyGoals(){
   const year=UI.planYear||TODAY().getFullYear()+1;
   if(UI.sub.goals==='year'){
@@ -7655,13 +8024,79 @@ function strategyGoals(){
   }
   return `<section class="card"><div class="row-between"><h3>Большие цели</h3>${planButton('dream','+ Добавить','','primary')}</div>
     <p class="hint">Выберите проект дома, модель машины или страну. Добавьте фото, рассчитайте бюджет и наметьте шаги по годам.</p>
-    ${planButton('korea','Пример расчёта · Южная Корея')}</section>`+
+    <div class="actions">${planButton('impact','Влияние покупки')}${planButton('world','Карта путешествий')}${planButton('korea','Пример расчёта · Южная Корея')}${planButton('loadPlan','Загрузить план')}</div></section>`+
+    planRows('forecast').filter(r=>r.body.homeGoal&&r.body.housing!=='build'&&!validateScenario(r.body)).map(r=>mortgageCard(r.id,r.body)).join('')+
+    planRows('forecast').filter(r=>r.body.housing==='build'&&!validateScenario(r.body)).map(buildGoalCard).join('')+
     planRows('dream').map(({id,body:d})=>`<section class="card dream-card" style="--dream:var(--s-${['goals','fin','tasks','notes'].includes(d.color)?d.color:'goals'})">
       ${d.cover?.startsWith('data:image/jpeg;base64,')?`<img class="dream-image" alt="" src="${esc(d.cover)}">`:''}
       <div class="row-between"><h3>${esc(d.name)}</h3>${planButton('dream','Изменить',id)}</div><p class="plan-text">${esc(d.note)}</p>
       ${dreamQuote(d.budget)}
       ${S.goals.filter(g=>goalStrategy(g).dream===id).map(g=>`<div class="fsub">${goalYear(g)||'Без срока'}</div>`+goalSummary(g)).join('')}
       <div class="actions">${planButton('annual','+ Шаг на год',id)}${planButton('assign','Связать цель',id)}</div></section>`).join('');
+}
+function mortgageVariant(p){
+  return {...p,name:'Ипотека · '+p.end+' · 20 лет · 40%',housing:'keep',percent:40,years:20,homeGoal:true,extra:0};
+}
+function mortgageCard(id,p,preview=false){
+  const r=projectPlan(p),f=r.final;
+  const gap=f.down+p.reserve-f.balance;
+  const month=k=>monthTitle(mIdx(k));
+  const missing=p.landFrom&&!r.land;
+  const start=r.rows.find(x=>mIdx(x.date)===mIdx(p.buildStart)-1);
+  const net=mortgageFree(p,r);
+  const travel=nextTravelBudget(p);
+  return `<section class="card dream-card" style="--dream:var(--s-goals)">
+    <div class="fsub">${preview?'Вариант с ипотекой · '+esc(planRow(id).body.name):esc(p.name)}</div>
+    <h3>Дом · ${month(p.end)}</h3>
+    <div class="plan-path">
+      <div class="ro"><span>Стоимость дома</span><b>${rub(f.house)}</b></div>
+      ${missing?'<p class="neg">Участок не куплен. Расчёт условный.</p>':r.land?`<div class="ro"><span>Земля отдельно · ${month(r.land.date)}</span><b>${rub(r.land.total)}</b></div>`:''}
+      <div class="ro"><span>Взнос ${p.percent}%</span><b>${rub(f.down)}</b></div>
+      <div class="ro"><span>Накоплено до взноса</span><b>${rub(f.balance)}</b></div>
+      <div class="ro"><span>Резерв</span><b>${rub(p.reserve)}</b></div>
+      <div class="ro"><span>${gap>0?'Не хватает с резервом':'Сверх взноса и резерва'}</span><b class="${gap>0?'neg':'pos'}">${rub(Math.abs(gap))}</b></div>
+    </div>
+    <div class="ro"><span>Кредит · ${p.rate}% · ${p.years} лет</span><b>${rub(f.house-f.down)}</b></div>
+    <div class="ro"><span>Платёж в месяц</span><b>${rub(r.mortgage)}</b></div>
+    <div class="ro"><span>Свободно после платежей</span><b class="${net<0?'neg':'pos'}">${rub(net)}</b></div>
+    <p class="hint">Взнос в конце периода, платежи со следующего месяца. Остаток по бюджету последнего месяца без разовых затрат на землю и поездку.</p>
+    ${travel?`<div class="ro"><span>На поездки в месяц в следующем году</span><b>${rub(travel)}</b></div>
+      <div class="ro"><span>Остаток с поездками</span><b class="${net<travel?'neg':'pos'}">${rub(net-travel)}</b></div>`:''}
+    ${start&&start.balance<f.down+p.reserve?`<p class="neg">Если тот же взнос нужен к началу ${MG[mIdx(p.buildStart)%12]} ${p.buildStart.slice(0,4)}, с резервом не хватит ${rub(f.down+p.reserve-start.balance)}.</p>`:''}
+    ${r.firstGap?`<p class="neg">В ходе накопления дефицит с ${month(r.firstGap)}.</p>`:''}
+    <div class="actions">${preview?planButton('saveMortgage','Сохранить ипотечный сценарий',id,'primary'):planButton('scenario','Открыть расчёт',id)}</div></section>`;
+}
+function nextTravelBudget(p){
+  const last=mIdx(p.end);
+  let sum=0;
+  for(let m=last+1;m<=last+12;m++)sum+=tripAt(p,m);
+  return sum/12;
+}
+function mortgageFree(p,r){
+  const f=r.final;
+  return f.free+f.landPaid+f.travel-(p.sold===p.end?r.sources.sale:0)-r.mortgage-(p.extra||0)+(p.housing==='sell'?(p.oldPayment||0)-(p.flatNet||0):p.housing==='rent'?p.rent||0:0);
+}
+function buildGoalCard({id,body:p}){
+  const {final,rows,land,construction,firstGap}=projectPlan(p);
+  const shortfall=Math.max(0,p.reserve-Math.min(...rows.filter(x=>x.date>=p.buildStart).map(x=>x.balance)));
+  const month=k=>parseD(k).toLocaleDateString('ru-RU',{month:'long',year:'numeric'});
+  const line=(label,value)=>`<div class="ro"><span>${label}</span><b>${rub(value)}</b></div>`;
+  const exists=planRows('forecast').some(r=>r.body.homeGoal&&r.body.housing!=='build'&&(r.body.sourceBuild===id||r.body.end===p.end&&r.body.house===p.house));
+  return (exists?'':mortgageCard(id,mortgageVariant(p),true))+`<section class="card dream-card" style="--dream:var(--s-fin)">
+    <div class="fsub">Из «Что, если?» · ${esc(p.name)}</div>
+    <h3>За свои деньги · ${month(p.end)}</h3>
+    <div class="plan-path">
+      ${line('На старте · '+month(p.start),p.house)}
+      ${line('С ростом цен '+p.growth+'% в год',final.house)}
+      ${p.landFrom?(land?line('Участок с подготовкой · '+month(land.date),land.total)+line('Дом и участок',final.house+land.total):
+        '<p class="neg">Участок не включён. По сценарию к началу стройки не хватает денег на его покупку с резервом.</p>'):''}
+    </div>
+    <h4>Платежи за строительство</h4>
+    ${p.roofMonth?rows.filter(x=>x.stage).map(x=>line(month(x.date),x.stage)).join(''):
+      line(month(p.buildStart)+' – '+month(p.end)+' · в месяц',construction)}
+    ${firstGap?`<p class="neg">Первый дефицит · ${month(firstGap)}</p>`:''}
+    ${shortfall?`<p class="neg">Чтобы сохранить резерв во время стройки, не хватает до ${rub(shortfall)}.</p>`:''}
+    <div class="actions">${planButton('scenario','Открыть расчёт',id)}</div></section>`;
 }
 const dreamKinds=[['','Без расчёта'],['house','Дом'],['car','Автомобиль'],['trip','Путешествие'],['other','Другое']];
 function dreamTotals(b,date){
@@ -8176,7 +8611,7 @@ function resourceFields(p){
   ${fld('landPrice','Цена земли в начале расчёта, ₽')}${fld('landGrowth','Рост цены земли в год, %',0,100)}${fld('landFees','Оформление и подготовка, ₽')}
   ${fld('landBuffer','Дополнительный запас сверх резерва, ₽')}
   <p class="hint">Участок оплачивается в конце первого подходящего месяца из свободных денег. При отдельной покупке укажите ниже цену дома без земли. Очистите месяц, чтобы отключить.</p>
-  ${planField('trip','Первая поездка · пусто без поездок',p.trip,'month')}${fld('tripCost','Бюджет на двоих, ₽')}${fld('tripEvery','Повтор через месяцев · 0 один раз',0,120)}${fld('tripGrowth','Удорожание в год, %',0,100)}
+  ${planField('trip','Первая поездка · пусто без поездок',p.trip,'month')}${fld('tripCost','Бюджет поездки на всех, ₽')}${fld('tripEvery','Повтор через месяцев · 0 один раз',0,120)}${fld('tripGrowth','Удорожание в год, %',0,100)}
   ${planSelect('housing','Квартира и дом',p.housing,[['keep','Оставить квартиру'],['sell','Продать квартиру при покупке дома'],['rent','Сдавать после переезда'],['build','Строить поэтапно без новой ипотеки']])}
   ${fld('flatNet','Продажа за вычетом ипотеки и расходов, ₽')}${fld('oldPayment','Высвободится платёж после продажи, ₽/мес.')}${fld('rent','Чистая аренда после переезда, ₽/мес.')}
   ${planField('buildStart','Начало стройки · равные части до конца расчёта',p.buildStart,'month')}
@@ -8213,12 +8648,18 @@ document.addEventListener('change',e=>{
   if(e.target.id==='cashMonth')cashReadout();
   if(e.target.id==='scenarioPicker')strategyAction({op:'scenario',id:e.target.value});
 });
+function tripAt(p,m){
+  const start=mIdx(p.trip);
+  if(start==null||m<start||(m!==start&&(!p.tripEvery||(m-start)%p.tripEvery!==0)))return 0;
+  return p.tripCost*Math.pow(1+(p.tripGrowth||0)/100,(m-start)/12);
+}
 function projectPlan(p){
   const first=mIdx(p.start), last=mIdx(p.end), buy=mIdx(p.buy);
   const sources=saleEstimate(p),B=scenarioBudget(p),build=p.housing==='build';
   const fund=p.carFund?C.al?.funds.findIndex(f=>f.kind==='save'&&f.id===p.carFund):-1;
   let land=null,redirected=0;
-  const startBuild=mIdx(p.buildStart), trip=mIdx(p.trip);
+  const startBuild=mIdx(p.buildStart);
+  const avg=[3,6,12].includes(+p.avgMonths)?spendingAverage(S,C.curM,+p.avgMonths):null;
   const construction=build?p.house*Math.pow(1+p.growth/100,(last-first+1)/12)/(last-startBuild+1):0;
   const monthly=Math.pow(1+p.yield/100,1/12)-1;
   let loan=p.loan,carPayment=p.payment||annuity(loan,p.loanRate,p.term);
@@ -8235,9 +8676,11 @@ function projectPlan(p){
     const saved=usePlan?p.budget?.[date]:null;
     let income=actual?B.inc[j]:saved?.[0]??p.income;
     let costs=actual?B.exp[j]+B.sav[j]:saved?.[1]??p.expense*Math.pow(1+p.inflation/100,(m-first)/12);
-    const travel=p.trip&&m>=trip&&(m===trip||p.tripEvery&&(m-trip)%p.tripEvery===0)?p.tripCost*Math.pow(1+(p.tripGrowth||0)/100,(m-trip)/12):0;
+    const travel=tripAt(p,m);
     costs+=travel;
     const fixed=!!p.fixedSavings&&buy!=null&&m<buy;
+    const overrun=avg&&!fixed&&m>=C.curM?averageExtra(avg,m,p,actual):0;
+    costs+=overrun;
     if(fixed){income=m===first?p.saveFirst:p.saveNext;costs=0;}
     const transfer=!fixed&&buy!=null&&m<buy&&p.carFund?(actual?(B.funds[fund]?.amt[j]||0):saved?p.savedFund?.[date]||0:0):0;
     redirected+=transfer;
@@ -8287,7 +8730,7 @@ function projectPlan(p){
     const down=build?0:house*p.percent/100;
     if((!p.landFrom||land)&&balance>=down+p.reserve&&m>=buy)ready=ready||date;
     else ready='';
-    rows.push({date,income,costs,free,travel,stockCash,transfer,stage,landPaid,interest,purchase,payment,balance,house,down,source:fixed?'Накопления':actual?'План / факт':saved?'Выгрузка':'Вручную'});
+    rows.push({date,income,costs,free,travel,overrun,stockCash,transfer,stage,landPaid,interest,purchase,payment,balance,house,down,source:fixed?'Накопления':actual?'План / факт':saved?'Выгрузка':'Вручную'});
   }
   const final=rows[rows.length-1];
   const mortgage=build?0:annuity(final.house-final.down,p.rate,p.years*12);
@@ -8353,6 +8796,8 @@ function editForecast(id,copy=false){
     ${planField('budgetUntil','Брать бюджет по месяц включительно',p.budgetUntil,'month')}
     <p class="hint">Берём доходы за вычетом расходов и накоплений. Для отсутствующих месяцев при наличии используем суммы выгрузки. Дальше действуют суммы ниже с ростом расходов от начала расчёта.</p>
     ${numbers('income expense inflation')}
+    ${planSelect('avgMonths','Регулярный перерасход',String(p.avgMonths||0),[['0','Без поправки'],...['3','6','12'].map(n=>[n,'По факту за '+n+' мес.'])])}
+    <p class="hint">К расходам с текущего месяца добавляется превышение среднего над планом ежемесячных статей до их окончания. Без фондов, графиков долга и месяцев с фиксированными накоплениями. Для ручных сумм и выгрузок включайте, только если превышение ещё не заложено.</p>
     <h3>Машина или другая покупка</h3>${planField('buy','Месяц покупки · очистите для отключения',p.buy,'month')}
     ${numbers('price')}
     ${planField('setup','Разовые расходы при покупке, ₽',p.setup||0,'number','min="0"')}
@@ -8361,6 +8806,7 @@ function editForecast(id,copy=false){
     ${planField('firstPayment','Первый платёж · по умолчанию месяц покупки',p.firstPayment,'month')}
     ${resourceFields(p)}
     <h3>Дом и ипотека</h3>${numbers('house growth percent rate years')}
+    ${planSelect('homeGoal','Показывать ипотеку в «Больших целях»',p.homeGoal?'yes':'no',[['yes','Да'],['no','Нет']])}
     ${planField('extra','Дополнительно в счёт долга каждый месяц, ₽',p.extra||0,'number','min="0"')}
     <h3>Изменения по месяцам</h3><p class="hint">Добавляются к выбранной базе. Для разового платежа укажите один месяц в обоих полях.</p>
     <div id="flows">${p.flows.map(flowFields).join('')}</div><button type="button" class="btn" id="moreFlow">+ Событие</button>`;
@@ -8370,7 +8816,7 @@ function editForecast(id,copy=false){
       return {name:read('event'),from:read('from'),to:read('to'),amount:+read('amount')};
     });
     const {event,from,to,amount,...fields}=v;
-    const scenario={...p,...fields,fixedSavings:v.fixedSavings==='fixed',ignoreInv:v.ignoreInv==='yes',prudent:v.prudent==='yes',selected:Array.from(el.querySelectorAll('[data-share]:checked'),x=>x.dataset.share),useBudget:v.useBudget!=='no',frozen:v.useBudget==='frozen',autoLoan:v.autoLoan==='yes',flows,budget:p.budget};
+    const scenario={...p,...fields,homeGoal:v.homeGoal==='yes',fixedSavings:v.fixedSavings==='fixed',ignoreInv:v.ignoreInv==='yes',prudent:v.prudent==='yes',selected:Array.from(el.querySelectorAll('[data-share]:checked'),x=>x.dataset.share),useBudget:v.useBudget!=='no',frozen:v.useBudget==='frozen',autoLoan:v.autoLoan==='yes',flows,budget:p.budget};
     const error=validateScenario(scenario);
     if(error)return error;
     UI.forecast=putPlan('forecast',scenario,copy||!id?uid():id);
@@ -8407,6 +8853,118 @@ function purchaseRisk(p,rows,before,loan){
       <p class="hint">При одинаковых ежемесячных выплатах через ${Math.min(6,p.term)} мес. разница в долге составит ${rub(stake*(1+six))}. Для её покрытия нужен рост на ${fmt1(six*100)}% с учётом дивидендов. Без налогов и комиссий. Акции не включены в денежный резерв.</p></details>`:''}
     ${p.autoLoan?`<details><summary>Платёж при другой ставке</summary>${[Math.max(0,p.loanRate-4),p.loanRate,p.loanRate+4].map(rate=>`<div class="ro"><span>${rate}%</span><b>${rub(annuity(loan,rate,p.term))}</b></div>`).join('')}</details>`:''}`;
 }
+function impactVariant(p,kind,amount,date){
+  if(kind==='price')return {...p,price:amount};
+  const flow={name:kind==='income'?'Дополнительный доход':kind==='monthly'?'Регулярная трата':'Дополнительная покупка',
+    from:date,to:kind==='once'?date:p.end,amount:kind==='income'?amount:-amount};
+  return {...p,flows:[...p.flows,flow]};
+}
+function budgetImpact(kind,amount,date){
+  let change=0;
+  const rows=C.months.map((m,j)=>{
+    if(m>=mIdx(date)&&(kind!=='once'||m===mIdx(date)))change+=kind==='income'?amount:-amount;
+    return {date:C.keys[j],balance:C.B.cum[j]+change};
+  });
+  return {rows,final:rows.at(-1)};
+}
+function impactReport(p,before,after,date){
+  const items=[];
+  const row=(name,a,b)=>items.push(`<tr><th scope="row">${esc(name)}</th><td>${esc(a)}</td><td>${esc(b)}</td></tr>`);
+  const money=(name,fn)=>row(name,rub(fn(before)),rub(fn(after)));
+  const change=after.final.balance-before.final.balance;
+  const end=before.final.date;
+  if(p?.buy){
+    money('Кредит на покупку',r=>r.loan);
+    money('Платёж в месяц',r=>r.carPayment);
+    money('Сразу после покупки',r=>r.before-r.rows.find(x=>x.date===p.buy).purchase);
+  }
+  if(p?.landFrom)row('Покупка земли',before.land?.date||'Не хватает',after.land?.date||'Не хватает');
+  const minimum=r=>Math.min(...r.rows.filter(x=>x.date>=date).map(x=>x.balance));
+  money('Минимум на конец месяца с '+date,minimum);
+  money('Остаток к '+end,r=>r.final.balance);
+  if(p){
+    money('Запас над резервом в худший месяц',r=>minimum(r)-p.reserve);
+    if(p.housing!=='build'&&before.final.down>0){
+      const percent=r=>p.landFrom&&!r.land?'Нет земли':Math.round(100*r.affordable/r.final.down)+'%';
+      row('Готовность к взносу',percent(before),percent(after));
+      row('Взнос с резервом доступен с',before.ready||'Не набран',after.ready||'Не набран');
+      money('Не хватает с резервом',r=>Math.max(0,r.final.down+p.reserve-r.final.balance));
+    }
+    row('Первый дефицит',before.firstGap||'Нет',after.firstGap||'Нет');
+  }
+  const goals=planRows('dream').filter(r=>r.body.budget?.target&&r.body.budget.target.slice(0,7)>=date);
+  let outside=0;
+  for(const {body:d} of goals){
+    const b=d.budget,k=b.target.slice(0,7),i=before.rows.findIndex(x=>x.date===k);
+    if(i<0){outside++;continue;}
+    const totals=dreamTotals(b,b.target);
+    totals.forEach((cost,n)=>{
+      if(cost>0)money('До цели «'+d.name+'»'+(totals.length===2?(n?' с ребёнком':' вдвоём'):'')+' · '+k,
+        r=>Math.max(0,cost+(p?.reserve||0)-r.rows[i].balance));
+    });
+  }
+  return `<div class="plan-path"><div class="fsub">Изменение остатка к ${esc(end)}</div>
+    <strong class="${change<0?'neg':change>0?'pos':''}">${change>0?'+':''}${rub(change)}</strong></div>
+    <table class="impact-table"><thead><tr><th>Показатель</th><th>Было</th><th>Станет</th></tr></thead><tbody>${items.join('')}</tbody></table>
+    ${p?.landFrom&&(!before.land||!after.land)?'<p class="neg">В варианте без покупки участка деньги на землю ещё не списаны. Остаток на дом условный.</p>':''}
+    ${p?.housing==='build'?'<p class="hint">Здесь стройка по этапам за свои деньги. Для сравнения со взносом выберите вариант с ипотекой.</p>':''}
+    ${goals.length?`<p class="hint">Для целей с датой показана нехватка на конец месяца. Каждая проверяется отдельно, без списания других целей. За пределами расчёта · ${outside}.</p>`:''}
+    <p class="hint">${p?'Учитываются события сценария. При дефиците стоимость его покрытия не моделируется.':'Остаток накоплен с начала бюджета без начального капитала. Для оценки ипотеки и участка выберите сценарий.'}</p>`;
+}
+function purchaseImpact(id){
+  const options=planRows('forecast').filter(x=>!validateScenario(x.body));
+  const variants=options.flatMap(r=>[
+    ...(r.body.housing==='build'?[{id:'mortgage-'+r.id,p:mortgageVariant(r.body),title:'Ипотека 40% · '+r.body.name}]:[]),
+    {id:r.id,p:r.body,title:r.body.name}
+  ]);
+  const initial=variants.find(x=>x.id===id)||variants.find(x=>x.p.homeGoal&&!x.id.startsWith('mortgage-'))||variants.find(x=>x.p.homeGoal)||variants[0];
+  openSheet(`<div class="row-between"><h2>Влияние покупки</h2><button class="btn small" data-act="sheetClose">Готово</button></div>
+    <p class="hint">Пробный расчёт не меняет бюджет и исходный сценарий.</p>
+    <form class="form" id="impactForm">
+    ${planSelect('source','С чем сравнить',initial?.id||'',[['','Текущий бюджет'],...variants.map(x=>[x.id,x.title])])}
+    ${planSelect('kind','Что изменится','once',[['once','Разовая покупка'],['price','Изменить цену покупки'],['monthly','Дополнительный расход каждый месяц'],['income','Дополнительный доход каждый месяц']])}
+    <div class="plan-pair">${planField('amount','Сумма, ₽','','number','min="0.01" max="1000000000000" required')}${planField('date','С месяца','','month','required')}</div>
+    <div id="impactInfo" class="hint"></div><div id="impactResult" aria-live="polite"></div>
+    <button class="btn primary" type="submit" hidden>Сохранить отдельный сценарий</button></form>`);
+  const form=document.getElementById('impactForm'),el=form.elements;
+  const result=form.querySelector('#impactResult'),save=form.querySelector('[type=submit]');
+  let p,before,next;
+  function update(){
+    const kind=el.kind.value,price=kind==='price',date=price?p.buy:el.date.value;
+    el.date.disabled=price;
+    if(price)el.date.value=p.buy;
+    form.querySelector('#impactInfo').textContent=price?'Сейчас '+rub(p.price)+' · '+(p.autoLoan?'Сумма кредита пересчитается автоматически.':'Кредит остаётся прежним. Укажите полную цену не ниже суммы кредита.') :
+      (kind==='once'?'Спишем сумму один раз.':'Изменение действует до конца расчёта.')+' Период '+el.date.min+' — '+el.date.max+'.';
+    save.hidden=true;next=null;result.innerHTML='';
+    if(!form.checkValidity()||!/^\d{4}-(0[1-9]|1[012])$/.test(date)||date<el.date.min||date>el.date.max)return;
+    const amount=+el.amount.value;
+    const candidate=p?impactVariant(p,kind,amount,date):null;
+    if(candidate&&validateScenario(candidate)){result.textContent=validateScenario(candidate);return;}
+    const after=p?projectPlan(candidate):budgetImpact(kind,amount,date);
+    result.innerHTML=impactReport(p,before,after,date);
+    if(candidate){next=candidate;save.hidden=false;}
+  }
+  function reset(){
+    p=variants.find(x=>x.id===el.source.value)?.p;
+    const start=p?.start||C.keys[0],end=p?.end||C.keys.at(-1);
+    before=p?projectPlan(p):budgetImpact('once',0,start);
+    el.kind.querySelector('[value="price"]').disabled=!p?.buy;
+    el.kind.value=p?.buy?'price':'once';
+    el.date.min=start;el.date.max=end;el.date.value=mKey(Math.min(mIdx(end),Math.max(C.curM,mIdx(start))));
+    el.amount.value=p?.buy?p.price:'';update();
+  }
+  el.source.onchange=reset;
+  el.kind.onchange=()=>{el.amount.value=el.kind.value==='price'?p.price:'';update();};
+  el.amount.oninput=el.date.oninput=update;
+  form.onsubmit=e=>{
+    e.preventDefault();update();if(!next)return;
+    const suffix=el.kind.selectedOptions[0].textContent+' '+rub(+el.amount.value);
+    const scenario={...next,name:next.name.slice(0,Math.max(10,117-suffix.length))+' · '+suffix,homeGoal:false};
+    UI.forecast=putPlan('forecast',scenario);UI.section='fin';UI.tab='forecast';UI.page=UI.detail=null;
+    persist('strategy');closeSheet();saveUI();render();window.scrollTo(0,0);toast('Сравнение сохранено отдельным сценарием');
+  };
+  reset();
+}
 function forecastView(){
   const list=planRows('forecast');
   const header=`<div class="actions">${planButton('forecast','+ Сценарий','','primary')}${planButton('loadPlan','Добавить из файла')}</div>`;
@@ -8428,7 +8986,7 @@ function forecastView(){
   const extra=p.extra||0, principal=p.housing==='build'?0:final.house-final.down;
   const standard=payoff(principal,p.rate,mortgage,p.years*12);
   const early=payoff(principal,p.rate,mortgage+extra,p.years*12);
-  const gap=Math.max(0,final.down-affordable), net=final.free+final.landPaid+final.travel-(p.sold===p.end?result.sources.sale:0)-mortgage-extra+(p.housing==='sell'?(p.oldPayment||0)-(p.flatNet||0):p.housing==='rent'?p.rent||0:0);
+  const gap=Math.max(0,final.down+p.reserve-final.balance), net=mortgageFree(p,result);
   const years=[...new Set(rows.map(r=>r.date.slice(0,4)))];
   return `<section class="card"><h3>Сравнение сценариев</h3>
   <div class="field"><select id="scenarioPicker" aria-label="Выбрать сценарий">${list.map(x=>`<option value="${esc(x.id)}" ${x.id===chosen.id?'selected':''}>${esc(x.body.name)}</option>`).join('')}</select></div>
@@ -8437,6 +8995,7 @@ function forecastView(){
   ${p.buy?`<div class="kpis">${kpi('На взнос',p.price-loan,'в начале '+p.buy)}${kpi('В месяц с содержанием',carPayment+p.running,'из них кредит '+rub(carPayment))}</div>`:''}
   <p class="hint">${esc(p.note||'')}</p>
   <div class="fsub">Источники по месяцам · ${[...new Set(rows.map(r=>r.source))].map(source=>source+' '+rows.filter(r=>r.source===source).length).join(' · ')}</div>
+  ${+p.avgMonths?`<p class="hint">По факту за ${+p.avgMonths} мес. добавлено к расходам за весь срок ${rub(rows.reduce((s,x)=>s+x.overrun,0))}.</p>`:''}
   <div class="hero-l">${firstGap?'Условный остаток':'Остаток'} к концу ${p.end}</div><div class="hero-n num">${rub(final.balance)}</div>
   ${firstGap?`<p class="neg">Дефицит с ${firstGap} · до ${rub(-min)} в ${low}. Расчёт продолжается без стоимости покрытия дефицита.</p>`:''}
   <div class="chart" data-chart="strategy"></div><div class="fsub">Остаток и необходимый взнос с резервом</div>
@@ -8447,6 +9006,7 @@ function forecastView(){
     <div class="fsub">${p.payment&&!p.autoLoan?'Ручной платёж':p.loanRate+'% годовых'} · ${p.term} мес. · всего банку ${rub(carPayment*p.term)} · сверх долга ${rub(carPayment*p.term-loan)}</div>
     <div class="fsub">Содержание · ${rub(p.running)} в месяц</div>
     ${purchaseRisk(p,rows,before,loan)}</div>`:''}
+  ${planButton('impact','Влияние покупки на цели',chosen.id,'primary')}
   ${planButton('duplicate','Сравнить другой вариант',chosen.id)}
   ${p.buy&&p.price&&!planRow('car-deal')?planButton('carDeal','Зафиксировать покупку',chosen.id):''}</section>
   ${resourceSummary(p,result,chosen.id)}
@@ -8682,11 +9242,28 @@ async function replacePlan(d){
 function strategyAction({op,id,dream}){
   const goal=S.goals.find(g=>g.id===id);
   switch(op){
+    case 'reviewBudget':case 'reviewAverage':{
+      UI.section='fin';UI.tab=op==='reviewBudget'?'month':'summary';UI.page=null;UI.detail=null;
+      if(op==='reviewBudget'){UI.month=mIdx(id);UI.monthMode='budget';UI.ledger=null;}
+      saveUI();render();
+      const node=$view.querySelector(op==='reviewBudget'?'.month-desk':'[data-fold="avg"]');
+      node?.classList.remove('folded');node?.scrollIntoView({block:'start'});return;
+    }
+    case 'impact':purchaseImpact(id);return;
+    case 'monthClose':reviewMonth(id);return;
+    case 'reopenMonth':{
+      const row=planRow('close-'+id);
+      if(row?.kind==='monthClose'){row.body.reopened=true;persist('strategy');}
+      closeSheet();break;
+    }
     case 'history':backupList();return;
     case 'backupNow':saveVersion('Вручную').then(backupList).catch(()=>toast('Не удалось сохранить копию'));return;
     case 'loadPlan':importPlan();return;
     case 'carDeal':editCarDeal(id);return;
     case 'dream':editDream(id);return;
+    case 'world':UI.sub.goals='world';saveUI();break;
+    case 'zoomMap':UI.mapZoom=!UI.mapZoom;break;
+    case 'country':editCountry(id);return;
     case 'korea':editDream('',true);return;
     case 'annual':editGoalPlan(null,id);return;
     case 'links':editGoalPlan(goal);return;
@@ -8706,6 +9283,12 @@ function strategyAction({op,id,dream}){
         if(v.date<=link.date)return 'Выберите более позднюю дату';
         link.history.push(dRu(todayK())+' · перенос на '+dRu(v.date));link.date=v.date;link.decided=false;persist('strategy');
       });return;
+    }
+    case 'saveMortgage':{
+      const source=planRow(id)?.body;
+      if(source?.housing!=='build')return;
+      UI.forecast=putPlan('forecast',{...mortgageVariant(source),sourceBuild:id});
+      persist('strategy');toast('Сценарий сохранён в «Что, если?»');break;
     }
     case 'scenario':closeSheet();UI.section='fin';UI.tab='forecast';UI.page=null;UI.detail=null;UI.forecast=id;saveUI();break;
     case 'forecast':case 'duplicate':editForecast(id,op==='duplicate');return;
