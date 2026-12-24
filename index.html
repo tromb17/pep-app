@@ -1359,7 +1359,7 @@ const SECTIONS=[
   {id:'dash',title:'Панель',tabs:[['tiles','Обзор'],['wheel','Колесо'],['trends','Тренды']]},
   {id:'fin',title:'Финансы',tabs:FIN_TABS},
   {id:'habits',title:'Привычки'},
-  {id:'goals',title:'Цели',tabs:[['active','Активные'],['year','План на год'],['horizon','Горизонт'],['done','Достигнутые']]},
+  {id:'goals',title:'Цели',tabs:[['active','Активные'],['horizon','Большие цели'],['year','План на год'],['done','Достигнутые']]},
   {id:'pay',title:'Платежи',tabs:[['upcoming','Ближайшие'],['month','Календарь'],['all','Все платежи']]},
   {id:'bdays',title:'Люди'},
   {id:'train',title:'Тренировки',tabs:[['home','Тренировка'],['routines','Программы'],['library','Упражнения'],['history','История']]},
@@ -7619,7 +7619,7 @@ function planForm(title,fields,save,extra=''){
     e.preventDefault();
     const values={};
     for(const input of form.elements){
-      if(!input.name) continue;
+      if(!input.name||input.disabled) continue;
       if(input.required&&!input.value.trim()){input.focus();return;}
       values[input.name]=input.type==='number'?Number(input.value):input.value.trim();
     }
@@ -7651,25 +7651,89 @@ function strategyGoals(){
     return `<section class="card"><div class="row-between">${planButton('prevYear','←')}<h3>${year} год</h3>${planButton('nextYear','→')}</div>
       <div class="actions">${planButton('annual','+ Цель','','primary')}${planButton('assign','Из активных')}</div>
       ${goals.length?`<div class="fsub">Достигнуто ${goals.filter(g=>g.status==='done').length} из ${goals.length}</div>`:''}
-      ${goals.map(goalSummary).join('')||'<p class="hint">Добавьте цель или выберите шаг из «Горизонта».</p>'}</section>`;
+      ${goals.map(goalSummary).join('')||'<p class="hint">Добавьте цель или выберите шаг во вкладке «Большие цели».</p>'}</section>`;
   }
-  return `<section class="card"><div class="row-between"><h3>Горизонт</h3>${planButton('dream','+ Мечта','','primary')}</div>
-    <p class="hint">Каким вы видите своё будущее? У мечты может быть несколько целей на разные годы.</p></section>`+
+  return `<section class="card"><div class="row-between"><h3>Большие цели</h3>${planButton('dream','+ Добавить','','primary')}</div>
+    <p class="hint">Выберите проект дома, модель машины или страну. Добавьте фото, рассчитайте бюджет и наметьте шаги по годам.</p>
+    ${planButton('korea','Пример расчёта · Южная Корея')}</section>`+
     planRows('dream').map(({id,body:d})=>`<section class="card dream-card" style="--dream:var(--s-${['goals','fin','tasks','notes'].includes(d.color)?d.color:'goals'})">
       ${d.cover?.startsWith('data:image/jpeg;base64,')?`<img class="dream-image" alt="" src="${esc(d.cover)}">`:''}
       <div class="row-between"><h3>${esc(d.name)}</h3>${planButton('dream','Изменить',id)}</div><p class="plan-text">${esc(d.note)}</p>
+      ${dreamQuote(d.budget)}
       ${S.goals.filter(g=>goalStrategy(g).dream===id).map(g=>`<div class="fsub">${goalYear(g)||'Без срока'}</div>`+goalSummary(g)).join('')}
       <div class="actions">${planButton('annual','+ Шаг на год',id)}${planButton('assign','Связать цель',id)}</div></section>`).join('');
 }
-function editDream(id){
-  const d=planRow(id)?.body||{};
+const dreamKinds=[['','Без расчёта'],['house','Дом'],['car','Автомобиль'],['trip','Путешествие'],['other','Другое']];
+function dreamTotals(b,date){
+  const trip=b.kind==='trip';
+  const base=trip?2*b.flight+b.nights*b.room+(b.nights+1)*2*b.daily+b.extra:b.price+b.extra;
+  const child=trip?b.kidFlight+b.nights*b.kidRoom+(b.nights+1)*b.kidDaily:0;
+  // Count full anniversaries, then the fraction of the current year.
+  const start=parseD(b.asOf), end=parseD(date);
+  let years=end.getFullYear()-start.getFullYear();
+  if(addMonthsKD(start,12*years)>end)years--;
+  const prev=addMonthsKD(start,12*years), next=addMonthsKD(start,12*(years+1));
+  const factor=(1+b.rate/100)**Math.max(0,years+(end-prev)/(next-prev));
+  return (trip?[base,base+child]:[base]).map(x=>x*factor);
+}
+function dreamQuote(b){
+  if(!b?.kind||!b.asOf)return '';
+  const today=todayK(), now=dreamTotals(b,today), future=b.target>today?dreamTotals(b,b.target):null;
+  const date=k=>parseD(k).toLocaleDateString('ru-RU');
+  const labels=b.kind==='trip'?['Вдвоём','Вдвоём с ребёнком']:[dreamKinds.find(([k])=>k===b.kind)?.[1]];
+  return `<div class="plan-path"><div class="fsub">${b.example?'Условный пример · ':''}Цены на ${date(b.asOf)} · рост ${esc(b.rate)}% в год</div>
+    <div class="scenario-list">${now.map((value,i)=>`<div class="plan-compare"><b>${labels[i]}</b>
+      <span>Сегодня ≈ ${rub(value)}</span>${future?`<span>К ${date(b.target)}</span><strong>${rub(future[i])}</strong>`:''}</div>`).join('')}</div>
+    ${b.kind==='trip'?`<div class="fsub">${b.nights} ноч. · Доплата за ребёнка сегодня ≈ ${rub(now[1]-now[0])}</div>`:''}
+    ${b.target&&b.target<today?'<div class="hint">Срок прошёл. Выберите новую дату.</div>':''}</div>`;
+}
+function editDream(id,example=false){
+  const d=planRow(id)?.body||{}, today=todayK();
+  const b=example?{kind:'trip',example:true,nights:7,flight:60000,kidFlight:45000,room:8000,kidRoom:1000,daily:3000,kidDaily:1500,extra:15000,rate:6,target:dkey(addMonthsKD(TODAY(),12))}:d.budget||{};
+  const cost=(k,label,attrs='')=>planField(k,label,b[k],'number','min="0" max="1000000000000" placeholder="0" '+attrs);
   let cover=d.cover||'';
-  const form=planForm('Горизонт',planField('name','Мечта',d.name,'text','required maxlength="120"')+
+  const form=planForm('Большая цель',planField('name','Название',example?'Южная Корея':d.name,'text','required maxlength="120"')+
+    planSelect('kind','Расчёт бюджета',b.kind,dreamKinds)+
+    `<div id="dreamBudget"><p class="hint">Введите проверенные цены в рублях. Планер применяет указанный годовой рост с даты цен. Рыночные цены автоматически не загружаются.</p>
+    ${b.example?'<label><input type="checkbox" name="example" checked> Условный пример. Снимите отметку после замены цен и ставки.</label>':''}
+    <div id="dreamTrip">${planField('nights','Количество ночей',b.nights??7,'number','required min="1" max="3650"')}
+    <div class="plan-pair">${cost('flight','Перелёт туда и обратно за взрослого')+cost('kidFlight','Перелёт за ребёнка туда и обратно')+
+      cost('room','Номер на двоих за ночь')+cost('kidRoom','Доплата за ребёнка за ночь')+
+      cost('daily','Еда и транспорт в день за взрослого')+cost('kidDaily','Расходы в день на ребёнка')}</div>
+    <p class="hint">Дней на один больше, чем ночей. Общие расходы одинаковы для обоих вариантов.</p></div>
+    <div id="dreamPrice">${cost('price','Основная стоимость')}</div>
+    ${cost('extra','Дополнительные расходы на всех, всего')}
+    ${planField('asOf','Дата проверки цен',b.asOf||today,'date',`required min="1900-01-01" max="${today}"`)}
+    ${planField('rate','Ожидаемая инфляция, % в год',b.rate,'number','required min="0" max="100" placeholder="0 — без роста"')}
+    ${planField('target','Дата цели',b.target,'date',`min="${today}" max="2199-12-31"`)}
+    <div id="dreamPreview" aria-live="polite"></div></div>`+
     '<div class="field"><label>Своя обложка<input type="file" id="dreamFile" accept="image/*"></label><button class="btn small" type="button" id="clearCover">Убрать фото</button></div>'+
     `<div class="field"><label>Описание, места и ориентиры<textarea name="note" maxlength="3000">${esc(d.note||'')}</textarea></label></div>`+
     planSelect('color','Цвет',d.color,[['goals','Сиреневый'],['fin','Мятный'],['tasks','Голубой'],['notes','Янтарный']]),v=>{
-      putPlan('dream',{...v,cover},id||uid());persist('strategy');
+      const budget=readBudget();
+      if(budget?.kind==='trip'&&!Number.isInteger(budget.nights))return 'Укажите целое число ночей';
+      if(budget&&!dreamTotals(budget,today).some(x=>x>0))return 'Укажите стоимость';
+      putPlan('dream',{name:v.name,note:v.note,color:v.color,cover,budget},id||uid());persist('strategy');
     },planRemove(id));
+  const panel=form.querySelector('#dreamBudget'), kind=form.elements.kind;
+  function readBudget(){
+    if(!kind.value)return null;
+    const result={kind:kind.value};
+    for(const el of panel.querySelectorAll('input:enabled')){
+      result[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value;
+    }
+    return result;
+  }
+  function preview(){
+    panel.hidden=!kind.value;
+    const trip=kind.value==='trip';
+    form.querySelector('#dreamTrip').hidden=!trip;
+    form.querySelector('#dreamPrice').hidden=trip;
+    for(const el of panel.querySelectorAll('input'))el.disabled=!!el.closest('[hidden]');
+    form.querySelector('#dreamPreview').innerHTML=Array.from(panel.querySelectorAll('input')).every(el=>el.validity.valid)?dreamQuote(readBudget()):'';
+  }
+  form.addEventListener('input',preview);
+  preview();
   const file=form.querySelector('#dreamFile'), clear=form.querySelector('#clearCover');
   clear.hidden=!cover;
   clear.onclick=()=>{cover='';file.value='';clear.hidden=true;};
@@ -7701,7 +7765,7 @@ function editGoalPlan(g,dream){
   const accounts=planRows('asset').filter(r=>!['debt','credit'].includes(r.body.type)).map(r=>['asset:'+r.id,r.body.name]);
   const fields=(g?'':planField('name','Результат',undefined,'text','required maxlength="140"')+planField('target','Целевое значение',0,'number','min="0"')+planField('unit','Единица измерения','₽'))+
     planField('year','План на год',(g&&goalYear(g))||UI.planYear||TODAY().getFullYear()+1,'number','required min="2000" max="2200"')+
-    planSelect('dream','Горизонт',dream||link.dream,[empty,...rows('dream')])+
+    planSelect('dream','Большая цель',dream||link.dream,[empty,...rows('dream')])+
     planSelect('habit','Привычка',link.habit,[empty,...S.habits.map(h=>[h.id,h.name])])+
     planSelect('source','Прогресс в ₽',link.source,[['','Ручной ввод'],['carGoal','Цель из финансов'],['portfolio','Портфель'],['liquid','Ликвидный резерв'],['net','Чистый капитал'],...funds,...accounts])+
     planSelect('scenario','Финансовый сценарий',link.scenario,[empty,...rows('forecast')])+
@@ -7735,7 +7799,7 @@ function pausedTask(t){
 function goalLinks(g){
   const l=goalStrategy(g), d=planRow(l.dream), h=S.habits.find(h=>h.id===l.habit), f=planRow(l.scenario);
   return `<section class="card"><div class="row-between"><h3>${goalYear(g)||'План'}</h3>${planButton('links','Связи и развилка',g.id)}</div>
-    ${d?`<p class="hint">Горизонт · ${esc(d.body.name)}</p>`:''}
+    ${d?`<p class="hint">Большая цель · ${esc(d.body.name)}</p>`:''}
     ${h?`<button class="list-row" data-act="section" data-id="habits">${ico(h)}${esc(h.name)} · ${HL[h.id].has(todayK())?'выполнено':'к привычкам'} ›</button>`:''}
     ${l.source?`<div class="hint">Из финансов · ${linkedMoney(l.source)==null?'Источник недоступен':rub(linkedMoney(l.source))}</div>`:''}
     ${f?planButton('scenario','Расчёт · '+f.body.name,f.id):''}
@@ -8623,6 +8687,7 @@ function strategyAction({op,id,dream}){
     case 'loadPlan':importPlan();return;
     case 'carDeal':editCarDeal(id);return;
     case 'dream':editDream(id);return;
+    case 'korea':editDream('',true);return;
     case 'annual':editGoalPlan(null,id);return;
     case 'links':editGoalPlan(goal);return;
     case 'decision':UI.section='goals';UI.page={kind:'goal',id};saveUI();break;
