@@ -886,6 +886,7 @@ body.has-timer{padding-bottom:calc(200px + env(safe-area-inset-bottom))}
 <link rel="stylesheet" id="designCss" href="design.css">
 <link rel="stylesheet" href="aurora.css">
 <link rel="stylesheet" href="flow.css">
+<link rel="stylesheet" href="atlas.css">
 
 </head>
 <body>
@@ -2415,13 +2416,15 @@ function render(){
   const grp=grpOf(sec.id); if(grp&&secOn(sec.id)) UI.sub[grp]=sec.id;
   document.getElementById('title').textContent=grp?GROUPS[grp].t:sec.id==='pay'?'Финансы':sec.title;
   document.documentElement.style.setProperty('--sec','var(--s-'+sec.id+')');
-  document.getElementById('secIc').innerHTML=icon(sec.id);
+  document.getElementById('secIc').innerHTML=isAtlas()&&sec.id==='home'?atlasMark():icon(sec.id);
   document.getElementById('bottom').innerHTML=SECTIONS.filter(s=>s.nav).map(s=>`<button class="${s.id===UI.section||(s.id==='more'&&!sec.nav)?'on':''}" data-act="section" data-id="${s.id}">${icon(s.id)}<span>${s.title}</span></button>`).join('');
+  document.documentElement.dataset.section=sec.id;
+  if(isAtlas())document.getElementById('bottom').children[1].insertAdjacentHTML('afterend',atlasAdd());
   const sub=document.getElementById('subnav');
   const rail=document.getElementById('rail');
   if(isAurora()){
     const links=SECTIONS.filter(s=>s.id!=='more'&&(s.nav||secOn(s.id)));
-    rail.innerHTML=links.map(s=>`<button data-act="section" data-id="${s.id}" aria-label="${esc(s.title)}" ${s.id===sec.id?'aria-current="page"':''}>${icon(s.id)}<span>${esc(s.title)}</span></button>`).join('');
+    rail.innerHTML=(isAtlas()?'<div class="atlas-brand">'+atlasMark()+'Мой план</div>'+atlasAdd():'')+links.map(s=>`<button data-act="section" data-id="${s.id}" aria-label="${esc(s.title)}" ${s.id===sec.id?'aria-current="page"':''}>${icon(s.id)}<span>${esc(s.title)}</span></button>`).join('');
   }else rail.replaceChildren();
   $view.classList.toggle('overview',isAurora()&&sec.id==='home');
   const isFin=sec.id==='fin'||sec.id==='pay', tabs=isFin?FIN_TABS.filter(([id])=>id!=='pay'||secOn('pay')):sec.tabs;
@@ -2439,7 +2442,7 @@ function render(){
   document.documentElement.classList.toggle('writing-note',writing);
   if(writing)fitNoteViewport();
   const route=[sec.id,isFin?UI.tab:UI.sub[sec.id],UI.page?.kind,UI.hview].join('/');
-  if($view.dataset.route!==route&&document.documentElement.dataset.style==='flow'&&!writing&&matchMedia('(prefers-reduced-motion: no-preference)').matches){
+  if($view.dataset.route!==route&&(isAtlas()||document.documentElement.dataset.style==='flow')&&!writing&&matchMedia('(prefers-reduced-motion: no-preference)').matches){
     $view.animate?.([{opacity:.62},{opacity:1}],{duration:190,easing:'ease-out'});
   }
   $view.dataset.route=route;
@@ -3991,6 +3994,26 @@ function homeHabits(due,today){
   if(!isAurora()) return `<div class="hpills">${rows.join('')}</div>`;
   return `<div class="habit-week habit-dates"><span></span><div class="habit-days">${week}</div></div>${rows.join('')}`;
 }
+function atlasMark(){
+  return '<svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="12" fill="#144d42"/><circle cx="24" cy="11" r="4" fill="#ffd593"/><path d="m5 26 10-17 7 12 4-6 6 11z" fill="#bceeae"/><path d="m12 26 6-10 6 10" fill="#50ac87"/></svg>';
+}
+function atlasAdd(){
+  return '<button class="atlas-add" data-act="atlasAdd" aria-label="Добавить"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16" stroke="currentColor" stroke-linecap="round" stroke-width="2"/></svg><span>Добавить</span></button>';
+}
+function atlasMenu(){
+  const options=[['tasks','Задача','task'],['notes','Заметка','note'],['fin','Расход','expense'],['habits','Привычка','habit'],['goals','Цель','goal']];
+  openSheet('<h2>Добавить</h2><div class="atlas-menu">'+options.filter(([id])=>secOn(id)).map(([id,label,kind])=>
+    `<button data-act="atlasNew" data-kind="${kind}" style="--sec:var(--s-${id})">${icon(id)}${label}</button>`).join('')+'</div>');
+}
+function atlasToday(today,hello,date,metrics){
+  const week=Array.from({length:7},(_,i)=>{
+    const day=addDays(today,i-wd(today)),k=dkey(day);
+    const busy=S.tasks.some(t=>!t.done&&!pausedTask(t)&&t.due===k);
+    return `<button data-act="atlasDay" data-d="${k}" aria-label="${dRu(k)}${busy?', есть задачи':''}" ${i===wd(today)?'aria-current="date"':''}><small>${WD[i]}</small><b>${day.getDate()}</b><i class="${busy?'busy':''}"></i></button>`;
+  }).join('');
+  return `<section class="atlas-today"><div class="atlas-sky"><span>${date}</span><h2>${hello}</h2>${metrics}</div>
+    <nav class="atlas-week" aria-label="Календарь недели">${week}</nav></section>`;
+}
 function viewHome(){
   const today=TODAY(), tk=todayK(), h=new Date().getHours();
   const hello=h<5?'Доброй ночи':h<12?'Доброе утро':h<18?'Добрый день':'Добрый вечер';
@@ -4051,7 +4074,8 @@ function viewHome(){
     if(metrics) metrics=`<div class="day-progress">${metrics}</div>`;
     html+='<div class="home-grid">'+cards+'</div>';
   }else html+=cards;
-  html=`<div class="hello"><b>${hello}</b><span>${WDF[wd(today)]}, ${today.getDate()} ${MG[today.getMonth()]}</span>${metrics}</div>`+html;
+  if(isAtlas()) html=atlasToday(today,hello,WDF[wd(today)]+', '+today.getDate()+' '+MG[today.getMonth()],metrics)+html;
+  else html=`<div class="hello"><b>${hello}</b><span>${WDF[wd(today)]}, ${today.getDate()} ${MG[today.getMonth()]}</span>${metrics}</div>`+html;
   return html+`<div class="actions" style="justify-content:center;margin-top:0"><button class="more" data-act="homeSetup">Настроить главную</button></div>`;
 }
 // блоки главной: [id, название]; порядок и скрытые — в settings.home {order:[…], hidden:[…]}
@@ -6299,12 +6323,13 @@ async function rcConnect(){
 /* оформление на этом устройстве: акцентный цвет и «разделы одним цветом» */
 const LOOK_KEY='moyplan.look.v1';
 const isAurora=()=>document.documentElement.dataset.design==='aurora';
-const themeKey=()=>isAurora()?'moyplan.aurora.theme':'moyplan.theme';
+const isAtlas=()=>document.documentElement.dataset.style==='atlas';
+const themeKey=()=>isAtlas()?'moyplan.atlas.theme':isAurora()?'moyplan.aurora.theme':'moyplan.theme';
 function applyDesign(design){
   const root=document.documentElement;
-  root.dataset.style=['classic','aurora','flow'].includes(design)?design:'flow';
+  root.dataset.style=['classic','aurora','flow','atlas'].includes(design)?design:'atlas';
   root.dataset.design=design==='classic'?'classic':'aurora';
-  let theme=isAurora()?'dark':'';
+  let theme=isAtlas()?'light':isAurora()?'dark':'';
   try{ theme=localStorage.getItem(themeKey())??theme; }catch(e){}
   if(theme) root.dataset.theme=theme;
   else delete root.dataset.theme;
@@ -6313,26 +6338,31 @@ function applyDesign(design){
 const ACCENTS=[['blue','Синий','#2a78d6','#4a92ea'],['green','Зелёный','#159a6b','#2fc28c'],['violet','Фиолетовый','#6250d6','#9085e9'],['orange','Оранжевый','#d9622b','#f08250'],
   ['pink','Розовый','#d9558c','#ec7aa8'],['teal','Бирюзовый','#0d93a3','#2ab7c7'],['red','Красный','#c8413b','#ef6b63'],['graphite','Графит','#4b4a46','#b8b7b0']];
 const SEC_IDS=['home','tasks','dash','fin','habits','goals','notes','more','pay','bdays','train','books','movies','food','week','trash'];
-function lookGet(){ let L={}; try{ L=JSON.parse(localStorage.getItem(LOOK_KEY)||'{}')||{}; }catch(e){} return Object.assign({accent:'blue',mono:false},L); }
-function lookSet(L){ try{ localStorage.setItem(LOOK_KEY,JSON.stringify(L)); }catch(e){} lookApply(); if(S) render(); }
+const palette=()=>isAtlas()?[['forest','Лес','#146454','#95e6b8'],...ACCENTS]:ACCENTS;
+const lookKey=()=>isAtlas()?'moyplan.atlas.look':LOOK_KEY;
+function lookGet(){ let L={}; try{ L=JSON.parse(localStorage.getItem(lookKey())||'{}')||{}; }catch(e){} return Object.assign({accent:palette()[0][0],mono:false},L); }
+function lookSet(L){ try{ localStorage.setItem(lookKey(),JSON.stringify(L)); }catch(e){} lookApply(); if(S) render(); }
 function lookApply(){
-  const L=lookGet(), A=ACCENTS.find(a=>a[0]===L.accent)||ACCENTS[0]; let el=document.getElementById('lookCss');
-  if(A[0]==='blue'&&!L.mono){ if(el) el.remove(); return; }
+  const L=lookGet(), A=palette().find(a=>a[0]===L.accent)||palette()[0]; let el=document.getElementById('lookCss');
+  if(A[0]===palette()[0][0]&&!L.mono){ if(el) el.remove(); return; }
   if(!el){ el=document.createElement('style'); el.id='lookCss'; document.head.appendChild(el); }
   const vars=(c,soft)=>`--accent:${c};--accent-soft:${soft};--s-home:${c};--s-tasks:${c};--s-week:${c};`+(L.mono?SEC_IDS.map(id=>`--s-${id}:${c};`).join(''):'');
   const lt=vars(A[2],`color-mix(in srgb, ${A[2]} 13%, #fff)`), dk=vars(A[3],`color-mix(in srgb, ${A[3]} 20%, #1c1f24)`);
-  el.textContent=`:root{${lt}}@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){${dk}}}:root[data-theme="dark"]{${dk}}`;
+  const sel=isAtlas()?':root[data-style=atlas]':':root';
+  el.textContent=`${sel}{${lt}}@media (prefers-color-scheme: dark){${sel}:not([data-theme="light"]){${dk}}}${sel}[data-theme="dark"]{${dk}}`;
   const m=document.querySelector('meta[name="theme-color"]'); if(m&&A[0]!=='blue') m.setAttribute('content',A[2]);
   if(typeof designMeta==='function') designMeta();
 }
 // цвет полосы телефона над приложением — как шапка
 function designMeta(){
+  const root=document.documentElement;
+  root.toggleAttribute('data-atlas-night',isAtlas()&&!root.dataset.theme&&matchMedia('(prefers-color-scheme: dark)').matches);
   const m=document.querySelector('meta[name="theme-color"]'), l=document.getElementById('designCss'); if(!m||!l||l.disabled) return;
   m.setAttribute('content',getComputedStyle(document.documentElement).getPropertyValue('--hd-head').trim()||'#517DA2');
 }
 function lookBox(){
   const L=lookGet();
-  return `<div class="field"><label>Цвет оформления</label><div class="swatches">${ACCENTS.map(([id,n,c,d])=>`<button class="sw-c ${L.accent===id?'on':''}" style="--c:${c};--cd:${d}" data-act="lookAcc" data-v="${id}" aria-label="${n}" title="${n}" aria-pressed="${L.accent===id}"></button>`).join('')}</div></div>
+  return `<div class="field"><label>Цвет оформления</label><div class="swatches">${palette().map(([id,n,c,d])=>`<button class="sw-c ${L.accent===id?'on':''}" style="--c:${c};--cd:${d}" data-act="lookAcc" data-v="${id}" aria-label="${n}" title="${n}" aria-pressed="${L.accent===id}"></button>`).join('')}</div></div>
     <div class="field"><label>Цвета разделов</label><div class="seg"><button class="${L.mono?'':'on'}" data-act="lookSec" data-v="0">У каждого свой</button><button class="${L.mono?'on':''}" data-act="lookSec" data-v="1">Как оформление</button></div></div>`;
 }
 // какие разделы показывать в «Ещё» и на главной
@@ -6351,8 +6381,8 @@ function openSettings(){
   openSheet(`<div class="shead"><h2>Настройки</h2><button class="icon-btn sx" data-act="sheetClose" aria-label="Закрыть">✕</button></div>
     <button class="srow" data-act="bodyOpen"><span class="srow-ic" aria-hidden="true">${icon('user')}</span><span><b>Мои данные</b><small>${N?`${N.sex==='m'?'муж.':'жен.'}, ${N.age} ${plural(N.age,'год','года','лет')}, ${N.h} см, ${fmt1(N.kg)} кг — норма питания и воды`:'Пол, возраст, рост, вес — для нормы питания и воды'}</small></span><span class="chev">›</span></button>
     <div class="form">
-    ${g('🎨 Оформление',`<div class="field"><label>Дизайн на этом устройстве</label><div class="seg">
-      ${[['flow','Поток'],['aurora','Классический'],['classic','Компактный']].map(([v,l])=>`<button class="${document.documentElement.dataset.style===v?'on':''}" aria-pressed="${document.documentElement.dataset.style===v}" data-act="design" data-v="${v}">${l}</button>`).join('')}
+    ${g('🎨 Оформление',`<div class="field"><label>Дизайн на этом устройстве</label><div class="seg design-options">
+      ${[['atlas','Атлас'],['flow','Поток'],['aurora','Классический'],['classic','Компактный']].map(([v,l])=>`<button class="${document.documentElement.dataset.style===v?'on':''}" aria-pressed="${document.documentElement.dataset.style===v}" data-act="design" data-v="${v}">${l}</button>`).join('')}
       </div></div><div class="field"><label>Тема</label><div class="seg">${[['','Как в системе'],['light','Светлая'],['dark','Тёмная']].map(([v,l])=>`<button class="${(document.documentElement.dataset.theme||'')===v?'on':''}" data-act="theme" data-v="${v}">${l}</button>`).join('')}</div></div>${lookBox()}`)}
     ${g('☁️ Данные и вход',storageBox())}
     ${g('📅 Google Календарь',gcalBox())}
@@ -7253,6 +7283,20 @@ document.addEventListener('click',e=>{
   else if(a==='tcalM'){ tcalShift(+b.dataset.d); render(); }
   else if(a==='tcalV'){ UI.tcalV=b.dataset.v; try{ localStorage.setItem(TCAL_V,UI.tcalV); }catch(e){} if(UI.tcalV==='month'&&UI.tcalSel){ const d=parseD(UI.tcalSel); UI.tcalM=d.getFullYear()*12+d.getMonth(); UI.tcalDay=UI.tcalSel; } render(); }
   else if(a==='tcalToday'){ const t0=TODAY(); UI.tcalM=t0.getFullYear()*12+t0.getMonth(); UI.tcalDay=todayK(); render(); }
+  else if(a==='atlasDay'){
+    UI.section='tasks';UI.sub.tasks='cal';UI.page=UI.detail=null;UI.tcalDay=b.dataset.d;
+    UI.tcalM=mIdx(UI.tcalDay.slice(0,7));UI.tcalV='day';UI.tcalTime='';saveUI();go();
+  }
+  else if(a==='atlasAdd')atlasMenu();
+  else if(a==='atlasNew'){
+    const kind=b.dataset.kind;closeSheet();
+    if(kind==='note')launch('note');
+    else if(kind==='expense')openQuickExp();
+    else {
+      if(kind==='goal'){UI.section='goals';UI.sub.goals='active';UI.page=UI.detail=null;saveUI();go();}
+      openEditor(kind,null);
+    }
+  }
   else if(a==='tcalOpenDay'){ UI.tcalDay=b.dataset.d; UI.tcalV='day'; render(); window.scrollTo({top:0}); }
   else if(a==='tcalSlot'){ UI.tcalDay=b.dataset.d; UI.tcalTime=String(b.dataset.h).padStart(2,'0')+':00'; UI.tcalTimeDay=b.dataset.d; if(tcalView()!=='day') UI.tcalV='day'; render();
     const n=document.getElementById('tcalNew'); if(n){ n.focus(); n.scrollIntoView({block:'center',behavior:'smooth'}); } }
@@ -7417,8 +7461,8 @@ document.addEventListener('click',e=>{
     const keep={}; for(const k of ['habits','habitLog','tasks','goals','goalSteps','books','movies','noteFolders','recipes','pantry','notes','foodLog','waterLog','weightLog','exercises','routines','workouts','trainActive','projects','payments','payLog','trash']) keep[k]=S[k];
     S=Object.assign(normalize(DEFAULT_DATA)[0],keep); closeSheet(); persist(); render(); toast('Данные из Excel восстановлены'); }
   else if(a==='design'){
-    applyDesign(b.dataset.v);
-    try{ localStorage.setItem('moyplan.design',b.dataset.v); }catch(err){ toast('Дизайн изменён до перезагрузки'); }
+    applyDesign(b.dataset.v);lookApply();
+    try{ localStorage.setItem('moyplan.design.v2',b.dataset.v); }catch(err){ toast('Дизайн изменён до перезагрузки'); }
     render();
     openSettings();
     document.querySelector('#sheet [data-act="design"].on').scrollIntoView({block:'nearest'});
@@ -9522,7 +9566,7 @@ function strategyAction({op,id,dream}){
 }
 
 let savedDesign;
-try{ savedDesign=localStorage.getItem('moyplan.design'); }catch(e){}
+try{ savedDesign=localStorage.getItem('moyplan.design.v2'); }catch(e){}
 applyDesign(savedDesign);
 matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change',designMeta);
 lookApply();
