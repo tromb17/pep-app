@@ -885,6 +885,7 @@ body.has-timer{padding-bottom:calc(200px + env(safe-area-inset-bottom))}
 <!-- новое оформление — отдельным слоем (design.css) -->
 <link rel="stylesheet" id="designCss" href="design.css">
 <link rel="stylesheet" href="aurora.css">
+<link rel="stylesheet" href="flow.css">
 
 </head>
 <body>
@@ -1388,7 +1389,7 @@ const SECTIONS=[
   {id:'dash',title:'Панель',tabs:[['tiles','Обзор'],['wheel','Колесо'],['trends','Тренды']]},
   {id:'fin',title:'Финансы',tabs:FIN_TABS},
   {id:'habits',title:'Привычки'},
-  {id:'goals',title:'Цели',tabs:[['active','Активные'],['horizon','Большие цели'],['world','Карта путешествий'],['year','План на год'],['done','Достигнутые']]},
+  {id:'goals',title:'Цели',tabs:[['active','Активные'],['year','План на год'],['life','Хронология'],['horizon','Большие цели'],['world','Карта путешествий'],['done','Достигнутые']]},
   {id:'pay',title:'Платежи',tabs:[['upcoming','Ближайшие'],['month','Календарь'],['all','Все платежи']]},
   {id:'bdays',title:'Люди'},
   {id:'train',title:'Тренировки',tabs:[['home','Тренировка'],['routines','Программы'],['library','Упражнения'],['history','История']]},
@@ -1811,12 +1812,12 @@ const fmtN=v=>String(Math.round(numOr(v,0)*10)/10).replace('.',',');
 const CH={};
 const UI={section:'home',tab:'summary',month:null,showAll:false,detail:null,balMode:'cards',balOpen:[],avgAll:false,hview:'today',habit:null,hcal:null,
   sub:{dash:'tiles',tasks:'today',train:'home',goals:'active',books:'reading',movies:'watching',pay:'upcoming',food:'diary'},page:null,qaDue:'today',foodDate:null,noteQ:'',pickTarget:null};
-try{ const u=JSON.parse(localStorage.getItem(UI_KEY)||'{}'); for(const k of ['section','tab','balMode','hview','avgSpan']) if(u[k]) UI[k]=u[k]; if(u.sub) Object.assign(UI.sub,u.sub); }catch(e){}
+try{ const u=JSON.parse(localStorage.getItem(UI_KEY)||'{}'); for(const k of ['section','tab','balMode','hview','avgSpan','lifeId','lifeSpan']) if(u[k]) UI[k]=u[k]; if(u.sub) Object.assign(UI.sub,u.sub); }catch(e){}
 if(UI.tab==='scen') UI.tab='summary';
 if(UI.tab==='reserves') UI.tab='funds'; if(UI.tab==='long') UI.tab='invest';
 // приложение открывается на главном экране (вкладки внутри разделов запоминаются)
 UI.section='home';
-const saveUI=()=>{ try{ localStorage.setItem(UI_KEY,JSON.stringify({section:UI.section,tab:UI.tab,balMode:UI.balMode,hview:UI.hview,avgSpan:UI.avgSpan,sub:UI.sub})); }catch(e){} };
+const saveUI=()=>{ try{ localStorage.setItem(UI_KEY,JSON.stringify({section:UI.section,tab:UI.tab,balMode:UI.balMode,hview:UI.hview,avgSpan:UI.avgSpan,lifeId:UI.lifeId,lifeSpan:UI.lifeSpan,sub:UI.sub})); }catch(e){} };
 
 /* Перевод данных в текущий формат. Возвращает [данные, был ли перевод формата]. */
 function normalize(d){
@@ -2437,6 +2438,11 @@ function render(){
   $view.classList.toggle('note-mode',writing);
   document.documentElement.classList.toggle('writing-note',writing);
   if(writing)fitNoteViewport();
+  const route=[sec.id,isFin?UI.tab:UI.sub[sec.id],UI.page?.kind,UI.hview].join('/');
+  if($view.dataset.route!==route&&document.documentElement.dataset.style==='flow'&&!writing&&matchMedia('(prefers-reduced-motion: no-preference)').matches){
+    $view.animate?.([{opacity:.62},{opacity:1}],{duration:190,easing:'ease-out'});
+  }
+  $view.dataset.route=route;
   cashReadout();
   const pk=UI.section+'|'+(UI.page?UI.page.kind+(UI.page.id||''):'')+'|'+(UI.detail?UI.detail.kind+UI.detail.id:'')+'|'+UI.habit;
   if(render.pk&&pk!==render.pk&&!$view.classList.contains('tab-in-l')&&!$view.classList.contains('tab-in-r')){ $view.classList.remove('v-in'); void $view.offsetWidth; $view.classList.add('v-in'); }
@@ -2477,6 +2483,8 @@ function softRender(){
   afterRender();
 }
 function afterRender(){
+  const life=$view.querySelector('#lifeScenario');
+  if(life)life.onchange=()=>{UI.lifeId=life.value;saveUI();render();};
   const jump=$view.querySelector('#budget-month');
   if(jump)jump.onchange=()=>{UI.month=UI.payM=+jump.value;UI.payDay=null;render();};
   const tools=$view.querySelector('.ledger-tools');
@@ -2787,7 +2795,7 @@ function viewSummary(){
     ${kpi('Доходы за период',T.inc)}
     ${kpi('Расходы за период',T.exp,'с резервами')}
   </div>
-  ${g.n?`<section class="card"><div class="row-between"><h3>${esc(S.goal.name||'Цель')}</h3><b class="num">${pct(g.pct)}</b></div>
+  ${g.n&&!moneyGoalHidden()?`<section class="card"><div class="row-between"><h3>${esc(S.goal.name||'Цель')}</h3><b class="num">${pct(g.pct)}</b></div>
     <div class="thermo"><i style="width:${(g.pct*100).toFixed(1)}%"></i></div>
     <div class="hint" style="margin:0">накоплено ${rub(g.saved)} из ${rub(g.target)} · осталось ${rub(g.left)}</div></section>`:''}`;
 }
@@ -3760,15 +3768,35 @@ function longCard(){
 }
 
 /* ---- Цель ---- */
+function moneyGoalHidden(){
+  const config=planRow('money-goal-display')?.body;
+  if(config?.name===S.goal.name)return config.hidden;
+  return !/стиральн|посудомоечн|швейн|кофемашин/i.test(S.goal.name||'')&&/(?:^|[^а-я])(?:машин[аыуе]?|автомобил[ьяюе]?|авто|вест[ау]|vesta|lada)(?:$|[^а-я])/i.test(S.goal.name||'');
+}
+function removeMoneyGoal(){
+  if(!confirm('Удалить финансовую цель и её отдельные отметки взносов? Копия останется в архиве. Сценарии, счета и статьи бюджета сохранятся.'))return;
+  putPlan('goalArchive',{goal:clone(S.goal),facts:clone(S.goalFacts),date:todayK()});
+  for(const g of S.goals){
+    const link=goalStrategy(g);
+    if(link.source==='carGoal'){g.current=C.goal.saved;link.source='';}
+  }
+  S.goal={name:'',start:'',date:'',target:0};S.goalFacts=[];
+  persist('settings','goalFacts','strategy','goals');render();
+}
 function viewGoal(){
   const g=C.goal, G=S.goal, cur=C.curM;
+  const archive=planRows('goalArchive').at(-1);
+  const actions=`<div class="actions">${G.name||G.target||G.start||G.date||S.goalFacts.length?
+    planButton('goalVisibility',moneyGoalHidden()?'Вернуть в сводку':'Скрыть из сводки')+planButton('removeMoneyGoal','Удалить цель','','danger'):
+    archive?planButton('restoreMoneyGoal','Восстановить из архива · '+archive.body.goal.name,archive.id):''}</div>`;
+  if(moneyGoalHidden())return `<section class="card"><h3>Финансовая цель скрыта</h3><p class="hint">История взносов сохранена. Сценарии покупки рассчитываются отдельно.</p>${actions}</section>`;
   const leftMonths=g.rows.filter(r=>mIdx(r.key)>=cur).length;
   const need=leftMonths?g.left/leftMonths:g.left;
   return `<section class="card"><h3>Параметры цели${QH}</h3><p class="hint qtip" hidden>Изменения сохраняются сразу.</p>
     <div class="form"><div class="field"><label>Название</label><input data-path="goal.name" value="${esc(G.name)}"></div>
     <div class="grid2"><div class="field"><label>Целевая сумма, ₽</label><input class="num" data-path="goal.target" data-type="n" inputmode="decimal" value="${esc(G.target)}"></div>
     <div class="field"><label>Целевая дата</label><input type="date" data-path="goal.date" data-full="1" value="${esc(G.date)}"></div></div>
-    <div class="field"><label>Начало плана</label><input type="date" data-path="goal.start" data-full="1" value="${esc(G.start)}"></div></div></section>
+    <div class="field"><label>Начало плана</label><input type="date" data-path="goal.start" data-full="1" value="${esc(G.start)}"></div></div>${actions}</section>
   <section class="card" data-live="gprog"><div class="row-between"><h3>${esc(G.name||'Цель')}</h3><b class="num">${pct(g.pct)}</b></div>
     <div class="thermo big"><i style="width:${(g.pct*100).toFixed(1)}%"></i></div>
     <div class="kpis" style="margin:10px 0 0">${kpi('Накоплено',g.saved)}${kpi('Осталось',g.left)}${kpi('Плановый темп',g.pace,'в месяц, равномерно')}${kpi('Нужно теперь',need,leftMonths?'в месяц, '+leftMonths+' мес. до цели':'срок прошёл')}</div></section>
@@ -3806,16 +3834,45 @@ function openHabitCount(h,k){
   setTimeout(()=>{ const n=document.getElementById('hcVal'); if(n){ n.focus(); n.select(); } },30);
 }
 function habitsToday(){
-  const today=TODAY(), days=[...Array(7)].map((_,k)=>addDays(today,k-6));
-  const due=S.habits.filter(h=>HS[h.id].sched(today)||HL[h.id].has(dkey(today))), doneN=due.filter(h=>HL[h.id].has(dkey(today))).length;
-  return `<section class="card"><div class="row-between"><h3>Сегодня, ${today.getDate()} ${MG[today.getMonth()]}</h3><b class="num">${doneN} из ${due.length}</b></div>
-    <div class="thermo"><i class="${due.length&&doneN===due.length?'done':''}" style="width:${due.length?(doneN/due.length*100).toFixed(1):0}%"></i></div>
-    <p class="hint" style="margin:0">${!due.length?'На сегодня ничего не запланировано.':doneN===due.length?'Всё на сегодня сделано.':'Осталось '+(due.length-doneN)+'.'}</p></section>
-  <section class="card"><div class="hgrid head">${days.map(d=>`<span class="${dkey(d)===dkey(today)?'t':''}">${WD[wd(d)]}<b>${d.getDate()}</b></span>`).join('')}</div>
-    ${S.habits.map(h=>{ const st=HS[h.id]; return `<div class="hrow"><button class="namebtn" data-act="habit" data-id="${h.id}"><span class="fname">${ico(h)}${esc(h.name)}</span><span class="fsub">${h.type==='count'?'цель '+fmtN(h.target)+' '+esc(h.unit||'')+' · ':''}${st.cur?'серия '+serTxt(st,st.cur)+' · ':''}${pct(st.d30.pct)} за 30 дн.</span></button>
-      <div class="hgrid">${days.map(d=>hCell(h,d,today)).join('')}</div></div>`; }).join('')}
-  </section>
-  <div class="actions" style="margin-top:0"><button class="btn primary" data-act="add" data-kind="habit">+ Привычка</button><span class="sp"></span><span class="fsub">Пунктир — день не по плану</span></div>`;
+  const today=TODAY(),tk=dkey(today),days=Array.from({length:7},(_,k)=>addDays(today,k-6));
+  const due=[],extra=[],done=[];
+  for(const h of S.habits){
+    const st=HS[h.id],marked=HL[h.id].has(tk);
+    if(marked)done.push(h);
+    else if((st.created<=today&&st.sched(today))||hState(h,tk)==='part')due.push(h);
+    else extra.push(h);
+  }
+  const total=due.length+done.length;
+  const groups=[['todo','Осталось',due],['done','Выполнено',done],['extra','Вне плана',extra]];
+  const mode=UI.habitFilter||'all';
+  const card=h=>{
+    const st=HS[h.id],val=HV[h.id].get(tk)||0,count=h.type==='count',target=habitTarget(h),marked=HL[h.id].has(tk);
+    return `<div class="hrow habit-entry">
+      <div class="row-between"><button class="namebtn" data-act="habit" data-id="${esc(h.id)}"><b class="fname">${ico(h)}${esc(h.name)}</b>
+        <span class="fsub">${st.cur?'Серия · '+serTxt(st,st.cur)+' · ':''}За 7 дней ${st.d7.c} из ${st.d7.s}</span></button>
+        <button class="habit-tick" aria-pressed="${marked}" aria-label="${esc(h.name)} · сегодня" data-act="hToggle" data-h="${esc(h.id)}" data-d="${tk}">
+        ${marked?'✓ ':''}${count?fmtN(val)+' / '+fmtN(target)+' '+esc(h.unit||''):marked?'Готово':'Отметить'}</button></div>
+      ${count?planBar(val/target):''}
+      <div class="hgrid">${days.map(d=>hCell(h,d,today)).join('')}</div></div>`;
+  };
+  return `<section class="card plan-cover"><div class="row-between"><h3>Сегодня · ${today.getDate()} ${MG[today.getMonth()]}</h3>
+      <button class="btn primary small" data-act="add" data-kind="habit">+ Привычка</button></div>
+    <div class="progress-intro">${progressDial(total?done.length/total:0,'сегодня')}<div><strong>${done.length} из ${total} выполнено</strong>
+    <p class="fsub">${!total?'Сегодня свободный день':due.length?'Дальше · '+esc(due[0].name):'Всё на сегодня сделано'}</p></div></div>
+    <div class="note-filters">${[['all','Все',S.habits],...groups].map(([k,label,items])=>planButton('habitFilter',label+' · '+items.length,k,mode===k?'primary':'')).join('')}</div></section>
+    ${groups.filter(([key,,items])=>items.length&&(mode==='all'||key===mode)).map(([,label,items])=>`<section class="card"><h3>${label}</h3>
+      <div class="hgrid head">${days.map(d=>`<span class="${dkey(d)===tk?'t':''}">${WD[wd(d)]}<b>${d.getDate()}</b></span>`).join('')}</div>
+      ${items.map(card).join('')}</section>`).join('')||'<p class="hint">В этой группе пока пусто. Нажмите «Все», чтобы увидеть остальные привычки.</p>'}
+    <p class="hint">Пунктиром отмечены дни вне плана. Нажмите на день, чтобы изменить отметку, или на название для подробной статистики.</p>`;
+}
+function habitsWeekTrend(){
+  const series=HS[S.habits[0].id].weeks.slice(-7,-1).map((week,i)=>{
+    const points=S.habits.map(h=>HS[h.id].weeks.at(i-7));
+    const n=points.reduce((s,x)=>s+x.s,0),v=points.reduce((s,x)=>s+x.c,0);
+    return {start:week.start,ratio:n?v/n:null};
+  });
+  return `<section class="card"><h3>Шесть завершённых недель</h3><div class="week-trend">${series.map(x=>`<div><small>${x.ratio==null?'—':pct(x.ratio)}</small><span><i style="height:${(x.ratio||0)*100}%"></i></span><small>${dkey(x.start).slice(5).split('-').reverse().join('.')}</small></div>`).join('')}</div>
+    <p class="fsub">Доля выполненных повторений от плана за неделю. Под столбцами указаны понедельники.</p></section>`;
 }
 function habitsStats(){
   const today=TODAY(), days=[...Array(30)].map((_,k)=>addDays(today,k-29));
@@ -3826,7 +3883,7 @@ function habitsStats(){
   const due=S.habits.filter(h=>HS[h.id].sched(today)||HL[h.id].has(dkey(today))), doneN=due.filter(h=>HL[h.id].has(dkey(today))).length;
   const bestNow=S.habits.reduce((b,h)=>(!b||HS[h.id].cur>HS[b.id].cur)?h:b,null);
   const ranked=S.habits.slice().sort((a,b)=>(HS[b.id].d30.pct??-1)-(HS[a.id].d30.pct??-1));
-  return `<div class="kpis">${kpiT('Сегодня',doneN+' из '+due.length)}${kpiT('За 7 дней',pct(agg('d7')))}${kpiT('За 30 дней',pct(agg('d30')))}${kpiT('Лучшая серия сейчас',bestNow?serTxt(HS[bestNow.id],HS[bestNow.id].cur):'—',bestNow?esc(bestNow.name):'')}</div>
+  return habitsWeekTrend()+`<div class="kpis">${kpiT('Сегодня',doneN+' из '+due.length)}${kpiT('За 7 дней',pct(agg('d7')))}${kpiT('За 30 дней',pct(agg('d30')))}${kpiT('Лучшая серия сейчас',bestNow?serTxt(HS[bestNow.id],HS[bestNow.id].cur):'—',bestNow?esc(bestNow.name):'')}</div>
   <section class="card"><h3>Выполнение по дням${QH}</h3><p class="hint qtip" hidden>Доля сделанных из запланированных на день, последние 30 дней.</p><div class="chart" data-chart="hday"></div>
     <div class="legend" style="margin-top:8px"><span><i style="--c:var(--good)"></i>всё выполнено</span><span><i style="--c:var(--serious)"></i>не всё</span></div></section>
   ${habitMonthCard()}
@@ -4621,16 +4678,15 @@ function deadlineText(g){
 }
 function viewGoals(){
   if(UI.page&&UI.page.kind==='goal'){ const g=S.goals.find(x=>x.id===UI.page.id); if(g) return viewGoalPage(g); UI.page=null; }
+  if(UI.sub.goals==='life')return lifeView();
   if(UI.sub.goals==='world')return travelAtlas();
   if(UI.sub.goals==='horizon'||UI.sub.goals==='year') return strategyGoals();
   const tab=UI.sub.goals, list=S.goals.filter(g=>tab==='done'?g.status==='done':g.status!=='done');
-  const fin=(C.goal.n&&tab!=='done')?`<section class="card"><button class="namebtn" data-act="goFinGoal"><div class="row-between"><span class="fname"><b>${esc(S.goal.name||'Финансовая цель')}</b> <span class="tag">Финансы</span></span><b class="num">${pct(C.goal.pct)}</b></div>
-    <div class="thermo" style="height:8px;margin:7px 0 5px"><i style="width:${(C.goal.pct*100).toFixed(1)}%"></i></div><div class="fsub num">${rub(C.goal.saved)} из ${rub(C.goal.target)} · ведётся в «Финансах»</div></button></section>`:'';
   const cards=list.map(g=>{ const p=goalProg(g);
     const sc=smartScore(g);
     return `<button class="list-row" data-act="goalOpen" data-id="${g.id}" style="display:block"><div class="row-between"><span class="fname"><b>${ico(g)}${esc(g.name)}</b> <span class="tag">${esc(g.area||'')}</span>${sc<5&&g.status!=='done'?` <span class="tag smart-miss">SMART ${sc}/5</span>`:''}</span><b class="num">${pct(p.pct)}</b></div>
       <div class="thermo" style="height:8px;margin:7px 0 5px"><i class="${g.status==='done'?'done':''}" style="width:${(p.pct*100).toFixed(1)}%"></i></div><div class="fsub">${p.text} · ${deadlineText(g)}</div></button>`; }).join('');
-  return fin+`<section class="card"><div class="row-between"><h3>${tab==='done'?'Достигнутые':'Мои цели'}</h3>${tab==='done'?'':'<button class="btn small primary" data-act="add" data-kind="goal">+ Цель</button>'}</div>
+  return `<section class="card"><div class="row-between"><h3>${tab==='done'?'Достигнутые':'Мои цели'}</h3>${tab==='done'?'':'<button class="btn small primary" data-act="add" data-kind="goal">+ Цель</button>'}</div>
     ${cards||`<p class="hint" style="margin:8px 0 0">${tab==='done'?'Пока ничего — всё впереди.':'Поставьте первую цель по SMART: конкретно, измеримо, достижимо, значимо и со сроком. Потом разбейте её на шаги.'}</p>`}</section>${tab==='done'?'':goalMonthCard(list)}`;
 }
 function smartCard(g,i){
@@ -6097,7 +6153,7 @@ const FORMS={
     fields:[['name','Что сделать','text'],['due','Срок','date'],['priority','Приоритет','select',PRIOS],['repeat','Повтор','select',REPEATS],
       ['goal','Цель','select',()=>[['','— без цели —']].concat(S.goals.filter(g=>g.status!=='done').map(g=>[g.id,g.name]))],['note','Заметка','textarea']],
     note:'Повторяющаяся задача после выполнения сама появится на следующую дату.',after:t=>{ alignTask(t); }},
-  goal:{title:'Цель',list:()=>S.goals,keys:['goals'],
+  goal:{title:'Цель',list:()=>S.goals,keys:['goals','strategy'],
     blank:()=>({id:uid(),name:'',area:'Развитие',specific:'',measure:'',achievable:'',deadline:'',why:'',target:null,current:null,unit:'',status:'active',created:todayK(),doneAt:''}),
     fields:[['name','Цель коротко','text',null,{ph:'Например: пробежать 10 км'}],['icon','Значок','emoji',G_ICONS],['area','Сфера','select',AREAS.map(a=>[a,a])],
       ['specific','S — Конкретно: что именно я сделаю','textarea',null,{ph:'Пробежать 10 км без остановки на забеге в парке'}],
@@ -6108,7 +6164,7 @@ const FORMS={
       ['deadline','T — Срок','date']],
     note:'SMART: цель конкретная (S), измеримая (M), достижимая (A), значимая для вас (R) и со сроком (T). Незаполненные пункты будут видны на странице цели. Прогресс считается по числу, а если его нет — по шагам или задачам.',
     onDelete:g=>{ S.goalSteps=S.goalSteps.filter(s=>s.goal!==g.id); S.tasks.forEach(t=>{ if(t.goal===g.id) t.goal=''; }); UI.page=null; },
-    extraKeys:['goalSteps','tasks'],after:(g,isNew)=>{ if(isNew){ UI.page={kind:'goal',id:g.id}; } }},
+    extraKeys:['goalSteps','tasks'],after:(g,isNew)=>{ if(g.deadline&&goalStrategy(g).year)goalStrategy(g).year=+g.deadline.slice(0,4); if(isNew){ UI.page={kind:'goal',id:g.id}; } }},
   book:{title:'Книга',list:()=>S.books,keys:['books'],find:'book',
     blank:()=>({id:uid(),name:'',author:'',pages:null,page:null,status:UI.sub.books||'want',started:'',finished:'',rating:0,notes:'',created:todayK()}),
     fields:[['name','Название','text'],['author','Автор','text'],['pages','Страниц','num'],['status','Полка','select',BSTAT],['started','Начал читать','date'],['finished','Закончил','date']],
@@ -6246,6 +6302,7 @@ const isAurora=()=>document.documentElement.dataset.design==='aurora';
 const themeKey=()=>isAurora()?'moyplan.aurora.theme':'moyplan.theme';
 function applyDesign(design){
   const root=document.documentElement;
+  root.dataset.style=['classic','aurora','flow'].includes(design)?design:'flow';
   root.dataset.design=design==='classic'?'classic':'aurora';
   let theme=isAurora()?'dark':'';
   try{ theme=localStorage.getItem(themeKey())??theme; }catch(e){}
@@ -6295,7 +6352,7 @@ function openSettings(){
     <button class="srow" data-act="bodyOpen"><span class="srow-ic" aria-hidden="true">${icon('user')}</span><span><b>Мои данные</b><small>${N?`${N.sex==='m'?'муж.':'жен.'}, ${N.age} ${plural(N.age,'год','года','лет')}, ${N.h} см, ${fmt1(N.kg)} кг — норма питания и воды`:'Пол, возраст, рост, вес — для нормы питания и воды'}</small></span><span class="chev">›</span></button>
     <div class="form">
     ${g('🎨 Оформление',`<div class="field"><label>Дизайн на этом устройстве</label><div class="seg">
-      ${[['aurora','Сияние'],['classic','Классический']].map(([v,l])=>`<button class="${document.documentElement.dataset.design===v?'on':''}" aria-pressed="${document.documentElement.dataset.design===v}" data-act="design" data-v="${v}">${l}</button>`).join('')}
+      ${[['flow','Поток'],['aurora','Классический'],['classic','Компактный']].map(([v,l])=>`<button class="${document.documentElement.dataset.style===v?'on':''}" aria-pressed="${document.documentElement.dataset.style===v}" data-act="design" data-v="${v}">${l}</button>`).join('')}
       </div></div><div class="field"><label>Тема</label><div class="seg">${[['','Как в системе'],['light','Светлая'],['dark','Тёмная']].map(([v,l])=>`<button class="${(document.documentElement.dataset.theme||'')===v?'on':''}" data-act="theme" data-v="${v}">${l}</button>`).join('')}</div></div>${lookBox()}`)}
     ${g('☁️ Данные и вход',storageBox())}
     ${g('📅 Google Календарь',gcalBox())}
@@ -7223,7 +7280,6 @@ document.addEventListener('click',e=>{
   else if(a==='tRepDay'){ const t=curTask(); if(!t) return; const m=String(t.repeatDays||'').padEnd(7,'0').split(''); const d=+b.dataset.d; m[d]=m[d]==='1'?'0':'1'; t.repeatDays=m.join(''); if(alignTask(t)) toast('Срок перенесён на '+dayLabel(t.due).toLowerCase()); persist('tasks'); render(); }
   // цели
   else if(a==='goalOpen'){ UI.page={kind:'goal',id:b.dataset.id}; go(); }
-  else if(a==='goFinGoal'){ UI.section='fin'; UI.tab='goal'; UI.page=null; saveUI(); go(); }
   else if(a==='goalStatus'){ const g=S.goals.find(x=>x.id===b.dataset.id); if(!g) return; g.status=b.dataset.v; g.doneAt=g.status==='done'?todayK():''; persist('goals'); render(); if(g.status==='done') toast('Поздравляю! Цель достигнута'); }
   else if(a==='stepAdd'){ const inp=document.getElementById('stepTitle'), name=inp?inp.value.trim():''; if(!name){ if(inp) inp.focus(); return; }
     S.goalSteps.push({id:uid(),goal:b.dataset.id,name,done:false,doneAt:''}); persist('goalSteps'); render(); const n=document.getElementById('stepTitle'); if(n) n.focus(); }
@@ -8013,15 +8069,134 @@ function editCountry(id){
     select.onchange();
   };
 }
+const lifeTypes={personal:'События',goal:'Цели',money:'Финансы',trip:'Поездки'};
+function lifeScenarios(){
+  return planRows('forecast').filter(r=>!validateScenario(r.body)).flatMap(r=>[
+    ...(r.body.housing==='build'?[{id:'mortgage-'+r.id,body:{...mortgageVariant(r.body),name:'Ипотека 40% · '+r.body.name},source:r.id}]:[]),
+    {...r,source:r.id}
+  ]);
+}
+function lifeEvents(choice){
+  const events=[];
+  function add(date,type,title,detail,op,id,flag='План'){
+    if(!date)return;
+    events.push({date:String(date).slice(0,7),type,title,detail,op,id,flag});
+  }
+  for(const {id,body:x} of planRows('milestone'))add(x.date,x.type,x.name,x.note,'milestone',id,x.done?'Выполнено':'Моя дата');
+  for(const g of S.goals){
+    const year=goalYear(g);
+    const when=g.deadline||(year?year+'-12':'');
+    add(g.status==='done'?g.doneAt||when:when,'goal',g.name,g.status==='done'?'План · '+(when||'без даты'):'Прогресс · '+pct(goalProg(g).pct),'decision',g.id,g.status==='done'?'Достигнуто':'Цель');
+  }
+  for(const {id,body:d} of planRows('dream')){
+    const b=d.budget;
+    if(!b?.target||!b.asOf)continue;
+    const costs=dreamTotals(b,b.target);
+    add(b.target,b.kind==='trip'?'trip':'goal',d.name,(b.example?'Пример · ':'')+costs.map(rub).join(' / '),'dream',id,'Желаемая дата');
+  }
+  if(choice){
+    const p=choice.body,r=projectPlan(p),f=r.final,build=p.housing==='build';
+    const emit=(date,title,detail,flag='Прогноз',type='money')=>add(date,type,title,detail,choice.id===choice.source?'scenario':'impact',choice.id,flag);
+    if(p.buy)emit(p.buy,'Покупка автомобиля или другого имущества',rub(p.price)+(r.loan?' · кредит '+rub(r.loan):'')+(r.before-r.rows.find(x=>x.date===p.buy).purchase<p.reserve?' · ниже резерва':''),'План');
+    if(r.loan>0&&p.buy)emit(mKey(mIdx(p.firstPayment||p.buy)+p.term-1),'Последний платёж по кредиту',rub(r.carPayment)+' в месяц','По графику');
+    if(p.landFrom){
+      emit(p.landFrom,'Начало поиска участка','Цена на старте · '+rub(p.landPrice),'Желаемая дата');
+      if(r.land)emit(r.land.date,'Покупка земли',rub(r.land.total)+' с подготовкой');
+      else emit(p.end,'Участок пока недоступен','До конца расчёта не хватает денег с резервом','Дефицит');
+    }
+    let lastIncome;
+    for(const x of r.rows){
+      if(x.travel)emit(x.date,'Путешествие',rub(x.travel),'План','trip');
+      if(x.stage&&(p.roofMonth||x.date===p.buildStart))emit(x.date,'Строительство',rub(x.stage)+(p.roofMonth?'':' в месяц до '+p.end),x.balance<0?'Дефицит':'План');
+      if(x.date.endsWith('-12')||x===f){
+        const period=r.rows.filter(t=>t.date.slice(0,4)===x.date.slice(0,4));
+        const avg=period.reduce((s,t)=>s+t.income,0)/period.length;
+        emit(x.date,'Остаток · '+rub(x.balance),'Средний доход за период '+rub(avg)+'/мес.'+(lastIncome!=null?' · '+(avg>=lastIncome?'+':'')+rub(avg-lastIncome):''),x.balance<0?'Дефицит':'Прогноз');
+        lastIncome=avg;
+      }
+    }
+    if(!build){
+      const gap=f.down+p.reserve-f.balance,missing=p.landFrom&&!r.land;
+      if(r.ready&&r.ready!==p.end)emit(r.ready,'Доступен взнос с резервом','По цене дома в этом месяце');
+      emit(p.end,'Дом · '+rub(f.house),'Взнос '+rub(f.down)+(missing?' · не куплена земля':gap>0?' · не хватает '+rub(gap):' · резерв сохранён'),gap>0||missing?'Дефицит':'План');
+      if(r.mortgage>0){
+        const months=payoff(f.house-f.down,p.rate,r.mortgage+(p.extra||0),p.years*12).months;
+        emit(mKey(mIdx(p.end)+months),'Погашение ипотеки',rub(r.mortgage+(p.extra||0))+'/мес. · '+months+' мес. при выдаче в '+p.end,'По графику');
+      }
+    }
+    if(r.firstGap)emit(r.firstGap,'Первый отрицательный остаток','Дальнейший прогноз условный','Дефицит');
+  }
+  return events.sort((a,b)=>a.date.localeCompare(b.date));
+}
+function lifeView(){
+  const options=lifeScenarios();
+  const choice=UI.lifeId==='none'?null:options.find(x=>x.id===UI.lifeId)||options.find(x=>x.body.homeGoal&&x.id===x.source)||options.find(x=>x.body.homeGoal)||options[0];
+  const start=TODAY().getFullYear(),span=UI.lifeSpan||30,scope=UI.lifeScope||'all';
+  const all=lifeEvents(choice),events=all.filter(x=>scope==='all'||scope===x.type);
+  const years=[...new Set(events.map(x=>+x.date.slice(0,4)))].filter(y=>y>=start&&y<start+span);
+  const stats=years.map(y=>[y,events.filter(x=>+x.date.slice(0,4)===y)]);
+  return `<section class="card plan-cover life-head"><div class="row-between"><h3>Хронология жизни</h3>${planButton('milestone','+ Событие','','primary')}</div>
+    <div class="field"><label>Финансовый сценарий<select id="lifeScenario"><option value="none">Только личные события и цели</option>${options.map(x=>`<option value="${esc(x.id)}" ${choice===x?'selected':''}>${esc(x.body.name)}</option>`).join('')}</select></label></div>
+    <div class="seg">${[10,20,30,40].map(n=>`<button class="${n===span?'on':''}" data-act="strategy" data-op="lifeSpan" data-id="${n}">${n} лет</button>`).join('')}</div>
+    <div class="note-filters">${Object.entries({all:'Все',...lifeTypes}).map(([k,name])=>planButton('lifeScope',name,k,k===scope?'primary':'')).join('')}</div>
+    <div class="fsub">${start} – ${start+span-1} · ${stats.reduce((s,x)=>s+x[1].length,0)} событий${choice?' · бюджет до '+esc(choice.body.end):''}</div>
+    <p class="hint">Личные даты остаются на месте при пересчёте. Прогноз зависит от сценария. После его окончания показываем только известные сроки.</p>
+    <div class="note-filters">${years.map(y=>planButton('lifeJump',String(y),String(y))).join('')}</div></section>
+    ${stats.map(([y,entries])=>`<section class="life-year" id="life-${y}"><h3>${y}</h3><div>${entries.map(x=>`<button class="life-event" data-kind="${x.type}" data-act="strategy" data-op="${x.op}" data-id="${esc(x.id)}">
+      <small class="${x.flag==='Дефицит'?'neg':''}">${MN[mIdx(x.date)%12]} · ${esc(x.flag)}</small><b>${esc(x.title)}</b>${x.detail?`<span>${esc(x.detail)}</span>`:''}</button>`).join('')}</div></section>`).join('')||'<section class="card">Пока нет событий в выбранном периоде. Добавьте событие, поставьте срок цели или выберите финансовый сценарий.</section>'}`;
+}
+function editMilestone(id){
+  const x=planRow(id)?.body||{};
+  planForm('Событие жизни',planField('name','Событие',x.name,'text','required maxlength="140"')+
+    planField('date','Месяц',x.date||todayK().slice(0,7),'month','required min="'+TODAY().getFullYear()+'-01" max="'+(TODAY().getFullYear()+39)+'-12"')+
+    planSelect('type','Раздел',x.type||'personal',Object.entries(lifeTypes))+
+    planSelect('done','Статус',x.done?'yes':'no',[['no','Планирую'],['yes','Уже произошло']])+
+    planField('note','Описание',x.note,'text','maxlength="500"'),v=>{
+      putPlan('milestone',{...v,done:v.done==='yes'},id||uid());
+      UI.lifeScope='all';UI.lifeSpan=Math.max(UI.lifeSpan||30,Math.ceil((+v.date.slice(0,4)-TODAY().getFullYear()+1)/10)*10);
+      persist('strategy');
+    },planRemove(id));
+}
+function progressDial(value,label){
+  return `<div class="progress-dial" style="--progress:${Math.round(value*360)}deg"><div><b>${pct(value)}</b><small>${label}</small></div></div>`;
+}
+function annualReport(year){
+  const list=S.goals.filter(g=>goalYear(g)===year).map(g=>{
+    const done=g.status==='done',progress=goalProg(g),deadline=g.deadline||year+'-12-31';
+    return {g,done,deadline,value:done?1:progress.pct,late:!done&&deadline<todayK()};
+  }).sort((a,b)=>a.done-b.done||a.deadline.localeCompare(b.deadline));
+  const completed=list.filter(x=>x.done).length;
+  const tasks=S.tasks.filter(t=>!pausedTask(t)&&list.some(x=>x.g.id===t.goal));
+  return {list,completed,tasks,mean:list.length?list.reduce((s,x)=>s+x.value,0)/list.length:0};
+}
+function annualView(year){
+  const {list,completed,tasks,mean}=annualReport(year),now=TODAY().getFullYear();
+  const areas=[...new Set(list.map(x=>x.g.area||'Без сферы'))];
+  const stats=[['all','Всего',list],['active','В работе',list.filter(x=>!x.done)],['late','Просрочено',list.filter(x=>x.late)],['done','Достигнуто',list.filter(x=>x.done)]];
+  const mode=stats.find(x=>x[0]===UI.yearFilter)||stats[0];
+  const area=areas.includes(UI.yearArea)?UI.yearArea:'';
+  const shown=mode[2].filter(x=>!area||(x.g.area||'Без сферы')===area);
+  const next=list.find(x=>!x.done);
+  return `<section class="card plan-cover year-board">
+    <div class="year-picker">${planButton('prevYear','←')}<h3>${year} год</h3>${planButton('nextYear','→')}</div>
+    <div class="actions">${[now,now+1].map(y=>planButton('chooseYear',y===now?'Этот год':'Следующий год',String(y),y===year?'primary':'')).join('')}</div>
+    <div class="progress-intro">${progressDial(mean,'прогресс')}<div><strong>${completed} из ${list.length} достигнуто</strong>
+    <p class="fsub">${tasks.length?'Задачи · '+tasks.filter(t=>t.done).length+' из '+tasks.length:'У каждой цели одинаковый вес'}</p>
+    ${next?`<button class="more" data-act="goalOpen" data-id="${esc(next.g.id)}">${next.late?'Срок прошёл':'Ближайший срок'} · ${dRu(next.deadline)}<br>${esc(next.g.name)} ›</button>`:list.length?'Все цели достигнуты':'Добавьте первый результат на год'}</div></div>
+    <div class="year-stats">${stats.map(([id,title,rows])=>`<button data-act="strategy" data-op="yearFilter" data-id="${id}" aria-pressed="${mode[0]===id}"><b>${rows.length}</b>${title}</button>`).join('')}</div>
+    <div class="actions">${planButton('annual','+ Цель','','primary')}${planButton('assign','Из активных')}</div></section>
+    ${list.length?`<section class="card"><h3>По срокам</h3><div class="quarter-grid">
+      ${[0,1,2,3].map(q=>{
+        const items=list.filter(x=>x.deadline.startsWith(year+'-')&&Math.floor(mIdx(x.deadline)%12/3)===q),done=items.filter(x=>x.done).length;
+        return `<div><b>${['Янв – мар','Апр – июн','Июл – сен','Окт – дек'][q]}</b>${planBar(items.length?done/items.length:0)}<small>${items.length?done+' из '+items.length:'Нет целей'}</small></div>`;
+      }).join('')}</div><p class="hint">Достигнутые цели по кварталу срока. Без даты учитываем в декабре. Общий прогресс — среднее по всем целям года.</p>
+      ${areas.length>1?`<div class="note-filters">${['',...areas].map(a=>planButton('yearArea',a||'Все сферы',a,a===area?'primary':'')).join('')}</div>`:''}
+      ${shown.map(({g,done,late,deadline})=>`<div class="annual-row"><div class="row-between"><small class="${late?'neg':'fsub'}">${esc(g.area||'Без сферы')} · ${dRu(deadline)}</small><strong>${pct(done?1:goalProg(g).pct)}</strong></div>${goalSummary(g)}
+      <div class="actions">${planButton('links','Срок и связи',g.id)}${!done?planButton('yearDone','Достигнута',g.id):''}</div></div>`).join('')||'<p class="hint">По этому фильтру целей нет.</p>'}</section>`:''}`;
+}
 function strategyGoals(){
   const year=UI.planYear||TODAY().getFullYear()+1;
-  if(UI.sub.goals==='year'){
-    const goals=S.goals.filter(g=>goalYear(g)===year).sort((a,b)=>(a.deadline||'9999').localeCompare(b.deadline||'9999'));
-    return `<section class="card"><div class="row-between">${planButton('prevYear','←')}<h3>${year} год</h3>${planButton('nextYear','→')}</div>
-      <div class="actions">${planButton('annual','+ Цель','','primary')}${planButton('assign','Из активных')}</div>
-      ${goals.length?`<div class="fsub">Достигнуто ${goals.filter(g=>g.status==='done').length} из ${goals.length}</div>`:''}
-      ${goals.map(goalSummary).join('')||'<p class="hint">Добавьте цель или выберите шаг во вкладке «Большие цели».</p>'}</section>`;
-  }
+  if(UI.sub.goals==='year')return annualView(year);
   return `<section class="card"><div class="row-between"><h3>Большие цели</h3>${planButton('dream','+ Добавить','','primary')}</div>
     <p class="hint">Выберите проект дома, модель машины или страну. Добавьте фото, рассчитайте бюджет и наметьте шаги по годам.</p>
     <div class="actions">${planButton('impact','Влияние покупки')}${planButton('world','Карта путешествий')}${planButton('korea','Пример расчёта · Южная Корея')}${planButton('loadPlan','Загрузить план')}</div></section>`+
@@ -8192,14 +8367,16 @@ function editDream(id,example=false){
     finally{submit.disabled=file.disabled=clear.disabled=false;}
   };
 }
-function editGoalPlan(g,dream){
+function editGoalPlan(g,dream,assign=false){
   const link=g?goalStrategy(g):{};
   const empty=['','Без связи'];
   const rows=kind=>planRows(kind).map(r=>[r.id,r.body.name]);
   const funds=(C.funds||[]).map(x=>['fund:'+x.f.id,'Фонд · '+x.f.name]);
   const accounts=planRows('asset').filter(r=>!['debt','credit'].includes(r.body.type)).map(r=>['asset:'+r.id,r.body.name]);
   const fields=(g?'':planField('name','Результат',undefined,'text','required maxlength="140"')+planField('target','Целевое значение',0,'number','min="0"')+planField('unit','Единица измерения','₽'))+
-    planField('year','План на год',(g&&goalYear(g))||UI.planYear||TODAY().getFullYear()+1,'number','required min="2000" max="2200"')+
+    planField('year','План на год',(!assign&&g&&goalYear(g))||UI.planYear||TODAY().getFullYear()+1,'number','required min="2000" max="2200"')+
+    planField('due','Срок в выбранном году',g?.deadline||'','date')+
+    planSelect('area','Сфера',g?.area||'Развитие',[...new Set([...AREAS,g?.area].filter(Boolean))].map(a=>[a,a]))+
     planSelect('dream','Большая цель',dream||link.dream,[empty,...rows('dream')])+
     planSelect('habit','Привычка',link.habit,[empty,...S.habits.map(h=>[h.id,h.name])])+
     planSelect('source','Прогресс в ₽',link.source,[['','Ручной ввод'],['carGoal','Цель из финансов'],['portfolio','Портфель'],['liquid','Ликвидный резерв'],['net','Чистый капитал'],...funds,...accounts])+
@@ -8209,22 +8386,31 @@ function editGoalPlan(g,dream){
       ${planField('date','Дата решения',link.date,'date')}
       ${planField('path0','Основной путь',link.path0)}${planField('path1','Запасной путь',link.path1)}
       <p class="hint">Для каждого пути можно добавить задачи. Общие задачи доступны при любом выборе.</p></details>`;
-  planForm(g?'Связи и план':'Цель на год',fields,v=>{
+  const form=planForm(g?'Связи и план':'Цель на год',fields,v=>{
     if(!Number.isInteger(v.year)) return 'Введите целый год';
     if([v.question,v.date,v.path0,v.path1].some(Boolean)&&!(v.question&&v.date&&v.path0&&v.path1)) return 'Укажите вопрос, дату и оба пути';
     if(link.question&&!v.question) return 'Для существующей развилки сохраните оба пути';
     if(v.source&&(!((g?g.target:v.target)>0)||!['₽','руб','руб.','рублей'].includes(g?g.unit:v.unit)))return 'Для связи с деньгами укажите цель в ₽ и сумму больше нуля';
-    const {name,target,unit,...plan}=v;
+    const {name,target,unit,due,area,...plan}=v;
+    if(due&&+due.slice(0,4)!==v.year)return 'Выберите срок в указанном году';
     if(!g){
       g={...FORMS.goal.blank(),name,target,unit,deadline:v.year+'-12-31'};
       S.goals.push(g);
     }
-    UI.planYear=v.year;
+    g.area=area;g.deadline=due||v.year+'-12-31';
+    UI.planYear=v.year;UI.yearFilter='all';UI.yearArea='';
     if(link.question!==plan.question||link.date!==plan.date)plan.decided=false;
     putPlan('link',{active:0,branches:[[],[]],history:[],...link,...plan},'goal-'+g.id);
     UI.page={kind:'goal',id:g.id};
     persist('strategy','goals');
   });
+  function shiftDeadline(){
+    const date=form.elements.due,year=+form.elements.year.value;
+    if(year<2000||year>2200||!Number.isInteger(year))return;
+    date.value=date.value?dkey(addMonthsKD(parseD(date.value),(year-Number(date.value.slice(0,4)))*12)):year+'-12-31';
+  }
+  form.elements.year.onchange=shiftDeadline;
+  shiftDeadline();
 }
 function pausedTask(t){
   if(!t.goal||t.done)return false;
@@ -9261,10 +9447,25 @@ function strategyAction({op,id,dream}){
     case 'loadPlan':importPlan();return;
     case 'carDeal':editCarDeal(id);return;
     case 'dream':editDream(id);return;
+    case 'habitFilter':UI.habitFilter=id;break;
+    case 'milestone':editMilestone(id);return;
+    case 'lifeScope':UI.lifeScope=id;break;
+    case 'lifeSpan':UI.lifeSpan=+id;saveUI();break;
+    case 'lifeJump':document.getElementById('life-'+id)?.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});return;
     case 'world':UI.sub.goals='world';saveUI();break;
     case 'zoomMap':UI.mapZoom=!UI.mapZoom;break;
     case 'country':editCountry(id);return;
     case 'korea':editDream('',true);return;
+    case 'goalVisibility':putPlan('visibility',{name:S.goal.name,hidden:!moneyGoalHidden()},'money-goal-display');persist('strategy');break;
+    case 'removeMoneyGoal':removeMoneyGoal();return;
+    case 'restoreMoneyGoal':{
+      const row=planRow(id);
+      if(row?.kind!=='goalArchive'||S.goal.name||S.goal.target||S.goal.start||S.goal.date||S.goalFacts.length)return;
+      S.goal=clone(row.body.goal);S.goalFacts=clone(row.body.facts);
+      S.strategy=S.strategy.filter(x=>x.id!==id);
+      putPlan('visibility',{name:S.goal.name,hidden:false},'money-goal-display');
+      persist('settings','goalFacts','strategy');break;
+    }
     case 'annual':editGoalPlan(null,id);return;
     case 'links':editGoalPlan(goal);return;
     case 'decision':UI.section='goals';UI.page={kind:'goal',id};saveUI();break;
@@ -9273,8 +9474,15 @@ function strategyAction({op,id,dream}){
       if(!goals.length){editGoalPlan(null,id);return;}
       openSheet('<h2>Выберите цель</h2>'+goals.map(g=>`<button class="list-row" data-act="strategy" data-op="attach" data-id="${esc(g.id)}" data-dream="${esc(id)}">${esc(g.name)}</button>`).join(''));return;
     }
-    case 'attach':editGoalPlan(goal,dream);return;
-    case 'prevYear':case 'nextYear':UI.planYear=(UI.planYear||TODAY().getFullYear()+1)+(op==='prevYear'?-1:1);break;
+    case 'attach':editGoalPlan(goal,dream,UI.sub.goals==='year');return;
+    case 'yearFilter':UI.yearFilter=id;break;
+    case 'yearArea':UI.yearArea=id;break;
+    case 'yearDone':
+      if(!goal||!confirm('Отметить «'+goal.name+'» достигнутой?'))return;
+      goal.status='done';goal.doneAt=todayK();persist('goals');break;
+    case 'chooseYear':case 'prevYear':case 'nextYear':
+      UI.planYear=op==='chooseYear'?+id:Math.max(2000,Math.min(2200,(UI.planYear||TODAY().getFullYear()+1)+(op==='prevYear'?-1:1)));
+      UI.yearFilter='all';UI.yearArea='';break;
     case 'branch0':case 'branch1':addBranchTask(goal,Number(op.slice(-1)));return;
     case 'switch0':case 'switch1':choosePath(goal,Number(op.slice(-1)));return;
     case 'postpone':{

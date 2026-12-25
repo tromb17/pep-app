@@ -1,0 +1,66 @@
+/* Общие элементы целей и привычек */
+.progress-intro,.year-picker{display:flex;align-items:center;gap:16px;margin:16px 0;overflow-wrap:anywhere}
+.year-picker{justify-content:space-between;margin:0 0 10px}
+.year-picker h3,.progress-intro p{margin:4px 0}
+.progress-intro strong{font-size:18px}
+.progress-intro .more{text-align:left;white-space:normal;overflow-wrap:anywhere}
+.progress-dial{flex:none;width:94px;height:94px;border-radius:50%;padding:8px;box-sizing:border-box;background:conic-gradient(var(--accent) var(--progress),var(--line) 0)}
+.progress-dial>div{background:var(--solid,var(--surface));border-radius:50%;display:grid;align-content:center;text-align:center;height:100%}
+.progress-dial b{font-size:21px}
+.progress-dial small,.week-trend small,.quarter-grid small{font-size:12px;color:var(--text-2)}
+.year-stats,.quarter-grid,.week-trend{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:14px 0}
+.year-stats button,.habit-tick{border-radius:14px;border:1px solid var(--line);background:var(--surface-2);color:var(--text);padding:10px 4px;font:inherit;font-size:13px}
+.year-stats b{font-size:20px;display:block}
+.year-stats [aria-pressed=true],.habit-tick[aria-pressed=true]{background:var(--accent-soft);color:var(--text);border-color:var(--accent)}
+.quarter-grid{font-size:13px}
+.annual-row{border-top:1px solid var(--line);padding:14px 0}
+.note-filters .btn{flex:none}
+.habit-entry .namebtn{min-width:0;white-space:normal;overflow-wrap:anywhere;text-align:left}
+.habit-entry .fsub{display:block;margin-top:4px}
+.habit-tick{flex:none;max-width:45%;padding:10px;overflow-wrap:anywhere;font-weight:600;min-height:44px}
+.week-trend{grid-template-columns:repeat(6,minmax(0,1fr));text-align:center}
+.week-trend span{display:flex;align-items:end;width:55%;margin:5px auto;height:84px;background:var(--surface-2);border-radius:8px;overflow:hidden}
+.week-trend i{width:100%;background:var(--accent);border-radius:7px}
+.life-head select{display:block;width:100%;margin-top:6px;min-width:0;font-size:16px}
+.life-head .field label{display:block;min-width:0;width:100%}
+.life-head .row-between,.plan-cover>.row-between{flex-wrap:wrap;gap:6px}
+.life-year{scroll-margin-top:130px;display:grid;grid-template-columns:65px minmax(0,1fr);gap:8px;margin:20px 0}
+.life-year h3{margin:12px 0;font-size:19px;font-variant-numeric:tabular-nums}
+.life-year>div{padding-left:17px;border-left:2px solid var(--line)}
+.life-event{--dot:var(--accent);position:relative;display:grid;text-align:left;width:100%;gap:5px;font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--line);padding:14px;border-radius:16px;overflow-wrap:anywhere}
+.life-event+.life-event{margin-top:9px}
+.life-event[data-kind=trip]{--dot:#16988d}
+.life-event[data-kind=money]{--dot:#dc8a35}
+.life-event[data-kind=personal]{--dot:#9963ce}
+.life-event:before{content:"";position:absolute;width:10px;height:10px;background:var(--dot);border-radius:50%;top:18px;left:-24px;box-shadow:0 0 0 4px var(--page)}
+.life-event span,.life-event small{font-size:13px;color:var(--text-2)}
+.life-event .neg{color:var(--neg)}
+@media(max-width:480px){
+  .year-stats,.quarter-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .life-year{grid-template-columns:48px minmax(0,1fr)}
+  .progress-intro{gap:12px}
+  .progress-intro strong{font-size:16px}
+}
+.plan-cover .note-filters:not(:last-child),.plan-cover:not(.life-head) .note-filters{flex-wrap:wrap;gap:6px}
+.habit-entry .namebtn{display:grid;gap:2px;justify-items:start}
+/* Поток */
+:root[data-style=flow]{--ds-r-card:22px;--ds-r-ctl:14px;--r:22px;--panel-edge:color-mix(in srgb,var(--text) 9%,transparent);--shadow:0 6px 24px #192c5009;--wash:color-mix(in srgb,var(--accent) 9%,transparent)}
+:root[data-style=flow]{--night-page:#0c1220;--night-panel:#161f31;--night-field:#222d42}
+:root[data-style=flow] .subnav .chip.on{color:var(--text);border:1px solid var(--accent);background:var(--accent-soft)}
+:root[data-style=flow] .top .sic{border-radius:50%}
+:root[data-style=flow] body{background:radial-gradient(ellipse at 12% 0,var(--wash),transparent 52%),radial-gradient(ellipse at 95% 90%,#2bc5ab10,transparent 50%),var(--page);background-attachment:fixed}
+:root[data-style=flow] :is(.card,.sgroup,.life-event,.tile){border-radius:var(--r);box-shadow:var(--shadow);border-color:var(--panel-edge)}
+:root[data-style=flow] :is(.card h3,.top h1,.hhead b){font-weight:720;letter-spacing:-.025em}
+:root[data-style=flow] :is(.plan-cover,.home-grid .dayc,.card:first-child:not(.note-card)){background-image:linear-gradient(118deg,var(--wash),transparent 65%)}
+:root[data-style=flow] :is(.btn,.chip,.icon-btn,.seg button){border-radius:14px}
+:root[data-style=flow] :is(.btn.primary,.chip.on){background:linear-gradient(120deg,var(--accent),color-mix(in srgb,var(--accent) 85%,#285278));box-shadow:0 4px 12px var(--wash);color:var(--on-accent)}
+:root[data-style=flow] :is(.btn,.chip,.life-event,.habit-tick,.year-stats button,.icon-btn,.seg button,#rail button){transition:transform .17s ease,background-color .2s,border-color .2s,box-shadow .2s}
+:root[data-style=flow] :is(.btn,.chip,.habit-tick,.life-event,.year-stats button,.icon-btn):active{transform:scale(.965)}
+:root[data-style=flow] :is(.bar i,.week-trend i){transition:width .36s ease,height .36s ease}
+@media(hover:hover){
+  :root[data-style=flow] :is(.btn,.life-event,.habit-tick,.year-stats button):hover{border-color:var(--accent);box-shadow:0 5px 14px var(--wash)}
+}
+@media(prefers-reduced-motion:reduce){
+  :root[data-style=flow] *, :root[data-style=flow] *::before,:root[data-style=flow] *::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}
+  :root[data-style=flow] button:active{transform:none!important}
+}
